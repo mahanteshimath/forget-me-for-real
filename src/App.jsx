@@ -1,313 +1,304 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import PathGraph from "./PathGraph.jsx";
-import published from "./examples.json";
+import LineageGraph, { reach } from "./LineageGraph.jsx";
+import LINEAGE_CYPHER from "../cypher/lineage.cypher?raw";
 
-const post = (url, body) =>
-  fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
-const pct = (f) => (f == null ? "frequency n/a" : `${Math.round(f * 100)}%`);
-const monarch = (id) => `https://monarchinitiative.org/${id}`;
-const MODES = { "Autosomal dominant inheritance": "AD", "Autosomal recessive inheritance": "AR", "X-linked recessive inheritance": "XLR", "X-linked dominant inheritance": "XLD", "X-linked inheritance": "XL", "Mitochondrial inheritance": "Mito", "Somatic mutation": "Somatic" };
+const REPO = "https://github.com/mahanteshimath/neo4J-relatedb";
 
-// A textbook presentation, then held-out published patients from phenopacket-store (src/examples.json),
-// each with the diagnosis confirmed in the paper.
-const EXAMPLES = [
-  {
-    label: "Tall, long fingers, dislocated lenses",
-    source: "Textbook presentation",
-    present: [
-      { id: "HP:0001166", name: "Arachnodactyly" },
-      { id: "HP:0001083", name: "Ectopia lentis" },
-      { id: "HP:0002616", name: "Aortic root aneurysm" },
-      { id: "HP:0000098", name: "Tall stature" },
-      { id: "HP:0000767", name: "Pectus excavatum" },
-    ],
-  },
-  ...published,
+async function requestJson(url, options) {
+  const response = await fetch(url, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
+  return body;
+}
+
+const ACTION_TITLES = {
+  erase: "Erase source and derived data",
+  purge: "Purge or verify storage",
+  review: "Manual review required",
+  verify: "Validate downstream consumers",
+};
+
+const STAGES = [
+  ["record", "Source records", "HAS_RECORD"],
+  ["derived", "Derived data & embeddings", "DERIVED_INTO"],
+  ["store", "Storage systems", "STORED_IN"],
+  ["consumer", "Consuming services", "CONSUMED_BY"],
 ];
+const stageOf = (kind) => (kind === "embedding" ? "derived" : kind);
 
-function SymptomSearch({ onAdd }) {
-  const [text, setText] = useState("");
-  const [found, setFound] = useState({ text: "", hits: [] });
-  const [active, setActive] = useState(0);
-  const pending = useRef(null); // Enter pressed before this text's results arrived: { absent }
-  const hits = found.hits;
-  const pick = (h, absent = false) => (onAdd(h, absent), setText(""), setFound({ text: "", hits: [] }), (pending.current = null));
-  useEffect(() => {
-    if (text.trim().length < 2) return setFound({ text, hits: [] });
-    const ctl = new AbortController();
-    const t = setTimeout(() => {
-      fetch(`/api/search?text=${encodeURIComponent(text)}`, { signal: ctl.signal })
-        .then((r) => r.json())
-        .then((h) => (pending.current && h.length ? pick(h[0], pending.current.absent) : (setFound({ text, hits: h }), setActive(0))), () => {});
-    }, 120);
-    return () => (clearTimeout(t), ctl.abort());
-  }, [text]);
-  const onKey = (e) => {
-    if (e.key === "ArrowDown") (setActive((a) => Math.min(a + 1, hits.length - 1)), e.preventDefault());
-    else if (e.key === "ArrowUp") (setActive((a) => Math.max(a - 1, 0)), e.preventDefault());
-    else if (e.key === "Enter" && found.text === text && hits[active]) pick(hits[active], e.shiftKey);
-    else if (e.key === "Enter" && text.trim().length >= 2) pending.current = { absent: e.shiftKey };
-    else if (e.key === "Escape") setFound({ text, hits: [] });
+function downloadManifest(subject, nodes) {
+  const manifest = {
+    title: "Forget Me For Real — simulated deletion plan",
+    generatedAt: new Date().toISOString(),
+    subject: { id: subject.id, name: subject.title, synthetic: true },
+    execution: "dry-run — no external systems were contacted",
+    coverage: "Only entities and lineage edges represented in the demo graph are included.",
+    actions: nodes
+      .filter((node) => node.kind !== "subject")
+      .map(({ id, title, kind, system, actionCode, action, description }) => ({
+        target: id,
+        title,
+        kind,
+        system,
+        actionCode,
+        action,
+        description,
+      })),
   };
+  const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "forget-me-deletion-plan.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function Metrics({ graph }) {
+  const artifacts = graph.nodes.filter((node) => ["record", "derived", "embedding"].includes(node.kind)).length;
+  const systems = new Set(graph.nodes.filter((node) => node.kind !== "subject").map((node) => node.system)).size;
+  const reviews = graph.nodes.filter((node) => node.actionCode === "review").length;
+  const consumers = graph.nodes.filter((node) => node.kind === "consumer").length;
+  const values = [
+    [artifacts, "tracked data objects"],
+    [systems, "systems in scope"],
+    [reviews, "need manual review"],
+    [consumers, "consuming services"],
+  ];
   return (
-    <div className="search">
-      <label htmlFor="symptom">Add a finding</label>
-      <input
-        id="symptom" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} autoComplete="off"
-        placeholder="e.g. seizure, long fingers, short stature…" role="combobox" aria-expanded={hits.length > 0} aria-controls="hits"
-        aria-activedescendant={hits[active] ? `hit-${hits[active].id}` : undefined}
-      />
-      {hits.length > 0 && (
-        <ul id="hits" role="listbox" className="hits">
-          {hits.map((h, i) => (
-            <li key={h.id} id={`hit-${h.id}`} role="option" aria-selected={i === active} className={i === active ? "active" : ""} onMouseEnter={() => setActive(i)}>
-              <button className="hit-main" onClick={() => pick(h)}>
-                <b>{h.name}</b>
-                <small>{h.id}{h.synonyms?.length ? ` · ${h.synonyms.join(", ")}` : ""}</small>
-              </button>
-              <button className="hit-absent" title="Record as NOT present" onClick={() => pick(h, true)}>absent</button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="hint">Enter adds as present · Shift+Enter records it as absent</p>
-    </div>
+    <dl className="impact-metrics">
+      {values.map(([value, label]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+    </dl>
   );
 }
 
-function Chips({ items, kind, onRemove, onToggle }) {
-  if (!items.length) return null;
+function ActionPlan({ graph, subject }) {
+  const groups = useMemo(() => {
+    const grouped = new Map();
+    for (const node of graph.nodes.filter((item) => item.kind !== "subject")) {
+      const entries = grouped.get(node.actionCode) ?? [];
+      entries.push(node);
+      grouped.set(node.actionCode, entries);
+    }
+    return [...grouped.entries()];
+  }, [graph]);
+
   return (
-    <ul className={`chips ${kind}`} aria-label={kind === "present" ? "Present findings" : "Absent findings"}>
-      {items.map((t) => (
-        <li key={t.id}>
-          <button className="chip-label" title={`Move to ${kind === "present" ? "absent" : "present"}`} onClick={() => onToggle(t)}>{kind === "absent" && "no "}{t.name}</button>
-          <button className="chip-x" aria-label={`Remove ${t.name}`} onClick={() => onRemove(t)}>×</button>
-        </li>
-      ))}
-    </ul>
+    <section className="plan-panel" aria-labelledby="plan-title">
+      <div className="panel-heading">
+        <div>
+          <span className="step-number">03</span>
+          <h2 id="plan-title">Dry-run deletion plan for {subject.title}</h2>
+        </div>
+        <button className="secondary-button" onClick={() => downloadManifest(subject, graph.nodes)}>Export manifest (JSON)</button>
+      </div>
+      <Metrics graph={graph} />
+      <div className="action-groups">
+        {groups.map(([code, entries], index) => (
+          <div className="action-group" key={code} style={{ "--i": index }}>
+            <h3><span className={`action-dot dot-${code}`} />{ACTION_TITLES[code]}<small>{entries.length}</small></h3>
+            <ul>
+              {entries.map((node) => (
+                <li key={node.id}>
+                  <span><b>{node.title}</b><small>{node.system} · {node.description}</small></span>
+                  <em className={`action-tag tag-${code}`}>{node.action}</em>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+      <p className="boundary-note">
+        This is a plan, not an erasure receipt. It cannot verify systems not represented here, third-party backups,
+        or whether trained model weights require remediation.
+      </p>
+    </section>
+  );
+}
+
+function Inspector({ graph, nodeId, onClose }) {
+  const node = graph.nodes.find((item) => item.id === nodeId);
+  const lit = useMemo(() => reach(graph, nodeId), [graph, nodeId]);
+  if (!node) return null;
+  const affected = reach(graph, nodeId, false).size - 1;
+  return (
+    <aside className="inspector" aria-live="polite">
+      <button className="inspector-close" onClick={onClose} aria-label="Clear selection">×</button>
+      <span className={`kind-chip kind-${stageOf(node.kind)}`}>{node.kind}</span>
+      <h3>{node.title}</h3>
+      <p>{node.description}</p>
+      <dl>
+        <div><dt>System</dt><dd>{node.system}</dd></div>
+        <div><dt>Proposed action</dt><dd>{node.action}</dd></div>
+        <div><dt>Connected in this request</dt><dd className="num">{lit.size - 1} objects · {affected} downstream</dd></div>
+      </dl>
+      <code>{node.id}</code>
+    </aside>
+  );
+}
+
+function RelateReceipt({ graph, loading }) {
+  const query = graph?.query;
+  return (
+    <aside className="receipt" aria-label="Relate query receipt">
+      <div className="receipt-head"><span className={`pulse${loading ? " is-busy" : ""}`} />Relate · embedded · read-only</div>
+      <dl>
+        <div><dt>Store</dt><dd><code>{query?.store ?? "data/forget-me-demo.rl"}</code></dd></div>
+        <div><dt>Paths matched</dt><dd className="num">{query?.paths ?? "—"}</dd></div>
+        <div><dt>Nodes · links</dt><dd className="num">{graph ? `${graph.nodes.length} · ${graph.edges.length}` : "—"}</dd></div>
+        <div><dt>Query time</dt><dd className="num">{query ? `${query.ms} ms` : "—"}</dd></div>
+      </dl>
+      <details>
+        <summary>View the Cypher</summary>
+        <pre>{LINEAGE_CYPHER.trim()}</pre>
+      </details>
+    </aside>
   );
 }
 
 export default function App() {
-  const [present, setPresent] = useState([]);
-  const [absent, setAbsent] = useState([]);
-  const [result, setResult] = useState(null);
-  const [selected, setSelected] = useState(null);
-  const [explain, setExplain] = useState(null);
-  const [skip, setSkip] = useState(0);
-  const [meta, setMeta] = useState(null);
-  const [example, setExample] = useState(null);
-  const ids = (l) => l.map((t) => t.id);
-
-  useEffect(() => void fetch("/api/meta").then((r) => r.json()).then(setMeta), []);
+  const [subjects, setSubjects] = useState([]);
+  const [subjectId, setSubjectId] = useState("");
+  const [graph, setGraph] = useState(null);
+  const [loadingSubjects, setLoadingSubjects] = useState(true);
+  const [loadingGraph, setLoadingGraph] = useState(false);
+  const [planReady, setPlanReady] = useState(false);
+  const [selectedId, setSelectedId] = useState(null);
+  const [error, setError] = useState("");
+  const planRef = useRef(null);
 
   useEffect(() => {
-    setSkip(0);
-    if (!present.length) return setResult(null), setSelected(null);
-    post("/api/diagnose", { present: ids(present), absent: ids(absent) }).then((r) => {
-      setResult(r);
-      setSelected((s) => (r.ranked?.some((d) => d.id === s?.id) ? s : r.ranked?.[0] ?? null));
-    });
-  }, [present, absent]);
+    let active = true;
+    requestJson("/api/subjects.json")
+      .then((items) => {
+        if (!active) return;
+        setSubjects(items);
+        setSubjectId((items.find((item) => item.title === "Mahantesh Hiremath") ?? items[0])?.id ?? "");
+      })
+      .catch((cause) => active && setError(cause.message))
+      .finally(() => active && setLoadingSubjects(false));
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
-    if (!selected) return setExplain(null);
-    post("/api/explain", { present: ids(present), disease: selected.id }).then(setExplain);
-  }, [selected, present]);
+    if (!subjectId) return;
+    const controller = new AbortController();
+    setLoadingGraph(true);
+    setGraph(null);
+    setPlanReady(false);
+    setSelectedId(null);
+    setError("");
+    requestJson(`/api/lineage/${encodeURIComponent(subjectId)}.json`, { signal: controller.signal })
+      .then(setGraph)
+      .catch((cause) => {
+        if (cause.name !== "AbortError") setError(cause.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingGraph(false);
+      });
+    return () => controller.abort();
+  }, [subjectId]);
 
-  const add = (t, isAbsent) => {
-    const term = { id: t.id, name: t.name };
-    const [into, from] = isAbsent ? [setAbsent, setPresent] : [setPresent, setAbsent];
-    from((l) => l.filter((x) => x.id !== t.id));
-    into((l) => (l.some((x) => x.id === t.id) ? l : [...l, term]));
-  };
-  const remove = (t) => (setPresent((l) => l.filter((x) => x.id !== t.id)), setAbsent((l) => l.filter((x) => x.id !== t.id)));
+  useEffect(() => {
+    if (planReady) planRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [planReady]);
 
-  // OMIM and Orphanet often describe the same disease: show it once, with both ids.
-  const ranked = useMemo(() => {
-    const byName = new Map();
-    for (const d of result?.ranked ?? []) {
-      const k = d.name.toLowerCase();
-      const seen = byName.get(k);
-      if (!seen) byName.set(k, { ...d, alsoIds: [] });
-      else (seen.alsoIds.push(d.id), seen.inheritance?.length || (seen.inheritance = d.inheritance));
-    }
-    return [...byName.values()];
-  }, [result]);
-  const top = ranked[0]?.score || 1;
-  const question = result?.next?.[skip];
-  const bench = meta?.benchmark?.test;
-  const count = (l) => meta?.counts?.find((c) => c.label === l)?.n?.toLocaleString();
+  const subject = subjects.find((item) => item.id === subjectId);
+  const counts = useMemo(() => {
+    const tally = {};
+    for (const node of graph?.nodes ?? []) tally[stageOf(node.kind)] = (tally[stageOf(node.kind)] ?? 0) + 1;
+    return tally;
+  }, [graph]);
 
   return (
-    <div className="app">
-      <header>
-        <div className="brand">
-          <span className="logo" aria-hidden>🦓</span>
-          <div>
-            <h1>ZebraTrail</h1>
-            <p>Follow the graph from a patient's findings to the rare diseases that explain them, and see the path behind every match.</p>
-          </div>
-        </div>
-        {meta && (
-          <dl className="stats">
-            <div><dt>phenotypes</dt><dd>{count("Phenotype")}</dd></div>
-            <div><dt>diseases</dt><dd>{count("Disease")}</dd></div>
-            <div><dt>genes</dt><dd>{count("Gene")}</dd></div>
-            {bench && <div className="bench" title={`Held-out published cases from phenopacket-store, ranked against ${meta.benchmark.data.rankedAgainst}`}><dt>top-10 on {bench.ontologyGraph.n.toLocaleString()} real cases</dt><dd>{bench.ontologyGraph.top10}% <small>vs {bench.exactMatchOnly.top10}% exact-match</small></dd></div>}
-          </dl>
-        )}
+    <div className="forget-app">
+      <a className="skip-link" href="#workspace">Skip to the demo</a>
+      <header className="forget-header">
+        <a className="forget-brand" href="/" aria-label="Forget Me For Real home">
+          <span className="forget-mark" aria-hidden>F</span>
+          <span><b>Forget Me For Real</b><small>Deletion lineage on Relate</small></span>
+        </a>
+        <nav className="header-nav" aria-label="Project">
+          <a href={REPO} target="_blank" rel="noreferrer">Source on GitHub ↗</a>
+          <span className="demo-badge"><i /> Synthetic data · dry run</span>
+        </nav>
       </header>
 
-      <main>
-        <section className="patient" aria-label="Patient">
-          <h2>Patient</h2>
-          <SymptomSearch onAdd={add} />
-          <Chips items={present} kind="present" onRemove={remove} onToggle={(t) => add(t, true)} />
-          <Chips items={absent} kind="absent" onRemove={remove} onToggle={(t) => add(t, false)} />
-          {!present.length && (
-            <div className="examples">
-              <h3>Try an example</h3>
-              {EXAMPLES.map((ex) => (
-                <button key={ex.label + ex.source} onClick={() => (setAbsent([]), setPresent(ex.present), setExample(ex.target ? ex : null))}>
-                  <b>{ex.label}</b>
-                  <small>{ex.source}</small>
-                </button>
-              ))}
-            </div>
-          )}
-          {present.length > 0 && <button className="link" onClick={() => (setPresent([]), setAbsent([]), setExample(null))}>Clear patient</button>}
-
-          {question && (
-            <div className="card question">
-              <h3>Best next question</h3>
-              <p className="q">Does the patient have <b>{question.name}</b>?</p>
-              <p className="why">It splits the current top candidates: typical in {question.diseases.slice(0, 3).join(", ")}{question.diseases.length > 3 ? ` and ${question.diseases.length - 3} more` : ""}, but not in the rest.</p>
-              <div className="actions">
-                <button className="yes" onClick={() => add(question, false)}>Yes</button>
-                <button className="no" onClick={() => add(question, true)}>No</button>
-                <button onClick={() => setSkip((s) => s + 1)}>Skip</button>
-              </div>
-            </div>
-          )}
-
-          {result?.genes?.length > 0 && (
-            <div className="card">
-              <h3>Suggested gene panel</h3>
-              <ul className="genes">
-                {result.genes.map((g) => (
-                  <li key={g.id} title={g.diseases.join(", ")}>
-                    <a href={`https://www.ncbi.nlm.nih.gov/gene/${g.id.split(":")[1]}`} target="_blank" rel="noreferrer">{g.gene}</a>
-                    <span className="bar"><i style={{ width: `${Math.max(4, g.weight * 100)}%` }} /></span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+      <main className="forget-main">
+        <section className="intro">
+          <div className="intro-copy">
+            <span className="eyebrow">A deletion request is a graph problem</span>
+            <h1>Find every copy.<br /><em>Follow every consequence.</em></h1>
+            <p>
+              “Delete my data” rarely means one row. It means the chart, the visit notes generated from it, the
+              embeddings of those notes, the vector index that holds them, and the copilot that answers from them.
+              This demo walks those relationships in an embedded Relate graph and turns them into a plan.
+            </p>
+          </div>
+          <RelateReceipt graph={graph} loading={loadingGraph} />
         </section>
 
-        <section className="differential" aria-label="Differential diagnosis">
-          <h2>Differential {result?.ms != null && <small>{result.ms} ms in Relate</small>}</h2>
-          {!present.length && <p className="empty">Add findings or pick an example. Findings are matched through the Human Phenotype Ontology graph: a patient's "focal motor seizure" fully matches a disease annotated with "Seizure", because the graph knows one is a kind of the other.</p>}
-          {example && result && (() => {
-            const at = ranked.findIndex((d) => d.id === example.target.id || d.alsoIds.includes(example.target.id));
-            return (
-              <p className="verdict">
-                Diagnosis confirmed in the paper ({example.source.split(" · ")[0]}): <b>{example.target.label}</b> ({example.target.gene}) —{" "}
-                {at >= 0 ? <>ranked <b>#{at + 1}</b> here</> : "not in the top 20"}; exact term matching ranks it {typeof example.exactRank === "number" ? `#${example.exactRank}` : example.exactRank}.
-              </p>
-            );
-          })()}
-          <ol className="ranked">
-            {ranked.map((d, i) => {
-              const explained = d.qBest.filter((x) => x > 0).length;
-              return (
-                <li key={d.id}>
-                  <button className={selected?.id === d.id ? "selected" : ""} onClick={() => setSelected(d)} aria-pressed={selected?.id === d.id}>
-                    <span className="rank">{i + 1}</span>
-                    <span className="name">
-                      <b>{d.name}</b>
-                      <small>
-                        {[d.id, ...d.alsoIds].join(" · ")}
-                        {d.inheritance?.length > 0 && ` · ${d.inheritance.map((m) => MODES[m] ?? m).join("/")}`}
-                        {` · explains ${explained}/${d.qBest.length}`}
-                        {d.conflict && <em className="warn"> · known NOT to show one of these findings</em>}
-                        {d.penalty > 0 && <em className="warn"> · usually has an absent finding</em>}
-                      </small>
-                    </span>
-                    <span className="bar"><i style={{ width: `${Math.max(3, (d.score / top) * 100)}%` }} /></span>
-                  </button>
+        <div className="forget-workspace" id="workspace">
+          <section className="request-panel" aria-labelledby="request-title">
+            <div className="panel-heading">
+              <div><span className="step-number">01</span><h2 id="request-title">Choose a request</h2></div>
+            </div>
+            <label htmlFor="subject">Patient (Synthea synthetic)</label>
+            <div className="select-wrap">
+              <select id="subject" value={subjectId} onChange={(event) => setSubjectId(event.target.value)} disabled={loadingSubjects || !subjects.length}>
+                {loadingSubjects && <option>Loading demo data…</option>}
+                {subjects.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
+              </select>
+            </div>
+            {subject && <p className="request-copy">{subject.description}</p>}
+            <ol className="stage-list" aria-label="What the traversal found">
+              {STAGES.map(([kind, label, rel]) => (
+                <li key={kind}>
+                  <i className={`kind-swatch kind-${kind}`} />
+                  <span>{label}<small>{rel}</small></span>
+                  <b className="num">{graph ? counts[kind] ?? 0 : <span className="skeleton-dot" />}</b>
                 </li>
-              );
-            })}
-          </ol>
-        </section>
+              ))}
+            </ol>
+            <button className="primary-button" onClick={() => setPlanReady(true)} disabled={!graph || loadingGraph}>
+              {loadingGraph ? "Tracing lineage…" : planReady ? "Plan ready below" : "Build deletion plan"} <span aria-hidden>{planReady ? "↓" : "→"}</span>
+            </button>
+          </section>
 
-        <section className="explain" aria-label="Why this disease">
-          {selected && explain ? (
-            <>
-              <h2>
-                Why <a href={monarch(selected.id)} target="_blank" rel="noreferrer">{selected.name}</a>
-              </h2>
-              <PathGraph paths={explain.paths} disease={selected} />
-              <ul className="legend" aria-hidden>
-                <li className="zt-patient">patient finding</li><li className="zt-shared">shared ancestor</li><li className="zt-annotation">disease annotation</li><li className="zt-disease">disease</li>
-              </ul>
-              <ul className="receipts">
-                {explain.paths.map((p) => (
-                  <li key={p.qid} className={p.via ? "" : "miss"}>
-                    {p.via ? (
-                      p.sibling ? (
-                        <>
-                          <b>{p.query}</b> and <b>{p.annotation}</b> are both kinds of <b>{p.via}</b> — partial credit, seen in {pct(p.frequency)} of patients
-                        </>
-                      ) : (
-                        <>
-                          <b>{p.query}</b>
-                          {p.via !== p.query && <> is a kind of <b>{p.via}</b></>}
-                          {p.annotation !== p.via && <>, which includes <b>{p.annotation}</b></>}
-                          {" "}— seen in {pct(p.frequency)} of patients
-                        </>
-                      )
-                    ) : (
-                      <><b>{p.query}</b> is not explained by this disease</>
-                    )}
-                  </li>
-                ))}
-              </ul>
-              {explain.missing.length > 0 && (
-                <div className="card">
-                  <h3>Usually present, not yet recorded</h3>
-                  <ul className="missing">
-                    {explain.missing.map((m) => (
-                      <li key={m.id}>
-                        <span>{m.name} <small>{pct(m.frequency)}</small></span>
-                        <button className="yes" aria-label={`${m.name} present`} onClick={() => add(m, false)}>has it</button>
-                        <button className="no" aria-label={`${m.name} absent`} onClick={() => add(m, true)}>absent</button>
-                      </li>
-                    ))}
-                  </ul>
+          <section className="graph-panel" aria-labelledby="graph-title">
+            <div className="panel-heading">
+              <div><span className="step-number">02</span><h2 id="graph-title">Lineage map</h2></div>
+              <span className="graph-hint">Click any node to trace its blast radius</span>
+            </div>
+            {error ? <p className="error-message" role="alert">{error}</p> : null}
+            <div className="graph-stage">
+              {loadingGraph && (
+                <div className="graph-skeleton" aria-label="Querying the Relate graph">
+                  {[0, 1, 2, 3, 4].map((col) => (
+                    <div key={col}>{Array.from({ length: [1, 4, 5, 4, 3][col] }, (_, row) => <span key={row} style={{ "--d": `${(col + row) * 70}ms` }} />)}</div>
+                  ))}
                 </div>
               )}
-            </>
-          ) : (
-            <p className="empty">Select a disease to see the graph path behind its score.</p>
-          )}
-        </section>
+              {!loadingGraph && graph && <LineageGraph graph={graph} selectedId={selectedId} onSelect={setSelectedId} />}
+              {!loadingGraph && !graph && !error && <p className="graph-placeholder">Waiting for the demo graph.</p>}
+              {graph && selectedId && <Inspector graph={graph} nodeId={selectedId} onClose={() => setSelectedId(null)} />}
+            </div>
+            <div className="lineage-legend" aria-label="Graph legend">
+              <span><i className="kind-swatch kind-subject" />subject</span>
+              {STAGES.map(([kind, label]) => <span key={kind}><i className={`kind-swatch kind-${kind}`} />{label.toLowerCase()}</span>)}
+            </div>
+          </section>
+        </div>
+
+        {error && <p className="error-banner" role="alert">Could not load the Relate demo graph: {error}</p>}
+        <div ref={planRef} className="plan-anchor">
+          {planReady && graph && subject && <ActionPlan graph={graph} subject={subject} />}
+        </div>
       </main>
 
-      <footer>
-        {meta && (
-          <details>
-            <summary>Show the Cypher</summary>
-            <p>Every answer above comes from these statements, run in-process on the single-file Relate store <code>data/hpo.rl</code>. Try them yourself: <code>relate --database data/hpo.rl --read-only</code></p>
-            {Object.entries(meta.cypher).map(([k, v]) => (
-              <div key={k}><h4>{k}</h4><pre>{v.trim()}</pre></div>
-            ))}
-          </details>
-        )}
-        <p className="disclaimer">Research and education tool, not medical advice. Data: Human Phenotype Ontology and HPO annotations (hpo.jax.org), phenopacket-store (Monarch Initiative).</p>
+      <footer className="forget-footer">
+        <p><b>Important:</b> the graph shows only modeled lineage. The demo builds a dry-run plan; it does not delete data or prove that uninstrumented copies are gone.</p>
+        <p>Patients from the public <a href="https://synthea.mitre.org/" target="_blank" rel="noreferrer">Synthea</a> sample · Graph by <a href="https://neo4j.com/" target="_blank" rel="noreferrer">Relate</a> · <a href={REPO} target="_blank" rel="noreferrer">Source</a></p>
       </footer>
     </div>
   );

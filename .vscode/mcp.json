@@ -1,9 +1,9 @@
 {
   "servers": {
-    "zebratrail": {
+    "forget-me-for-real": {
       "type": "stdio",
       "command": "relate",
-      "args": ["serve", "--mcp", "stdio", "--database", "${workspaceFolder}/data/hpo.rl", "--read-only"]
+      "args": ["serve", "--mcp", "stdio", "--database", "${workspaceFolder}/data/forget-me-demo.rl", "--read-only"]
     }
   }
 }

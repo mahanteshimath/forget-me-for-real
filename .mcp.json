@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "zebratrail": {
+    "forget-me-for-real": {
       "command": "relate",
-      "args": ["serve", "--mcp", "stdio", "--database", "data/hpo.rl", "--read-only"]
+      "args": ["serve", "--mcp", "stdio", "--database", "data/forget-me-demo.rl", "--read-only"]
     }
   }
 }

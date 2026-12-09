@@ -1,50 +1,57 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { readFileSync, existsSync } from "node:fs";
-import { resolve } from "node:path";
-import { connect, CYPHER, DEFAULTS, diagnose, toFulltext } from "./lib/graph.js";
+import { connectLineage, getLineage, getSubjects } from "./lib/lineage.js";
 
-// The API runs inside the Vite process: Relate is embedded, so there is no database server to start.
-function relateApi() {
+// Same URLs in dev (middleware) and on static hosting (JSON snapshots written at build).
+function lineageApi() {
   let conn;
-  const ids = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && /^HP:\d{7}$/.test(x)).slice(0, 60) : []);
-  const routes = {
-    "GET /search": (_, url) => {
-      const text = toFulltext(url.searchParams.get("text") ?? "");
-      return text ? conn.query(CYPHER.search, { text }).rows : [];
-    },
-    "POST /diagnose": (b) => (ids(b.present).length ? diagnose(conn, { present: ids(b.present), absent: ids(b.absent) }) : { ranked: [], next: [], genes: [] }),
-    "POST /explain": (b) => {
-      const p = { q: ids(b.present), disease: String(b.disease ?? ""), minIc: DEFAULTS.minIc, beta: DEFAULTS.beta, fw: DEFAULTS.fw };
-      return { paths: conn.query(CYPHER.explain, p).rows, missing: conn.query(CYPHER.missing, p).rows };
-    },
-    "GET /meta": () => ({
-      counts: conn.query("MATCH (n) RETURN labels(n)[0] AS label, count(*) AS n").rows,
-      benchmark: existsSync("bench/results.json") ? JSON.parse(readFileSync("bench/results.json", "utf8")) : null,
-      cypher: CYPHER,
-    }),
+  const route = (pathname) => {
+    if (pathname === "/subjects.json") return () => getSubjects(conn);
+    const subject = pathname.match(/^\/lineage\/([^/]+)\.json$/)?.[1];
+    if (subject === undefined) return null;
+    return () => {
+      const id = decodeURIComponent(subject);
+      if (!getSubjects(conn).some((item) => item.id === id)) {
+        return { status: 404, body: { error: "Unknown demo subject." } };
+      }
+      return getLineage(conn, id);
+    };
   };
-  const handler = async (req, res, next) => {
+  const handler = (req, res, next) => {
     const url = new URL(req.url, "http://x");
-    const route = routes[`${req.method} ${url.pathname}`];
-    if (!route) return next();
+    const run = req.method === "GET" && route(url.pathname);
+    if (!run) return next();
     try {
-      conn ??= connect(resolve("data/hpo.rl"));
-      let body = "";
-      for await (const chunk of req) body += chunk;
-      const out = await route(body ? JSON.parse(body) : {}, url);
+      conn ??= connectLineage();
+      const result = run();
+      const status = result?.status ?? 200;
+      const body = result?.body ?? result;
+      res.statusCode = status;
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify(out));
+      res.end(JSON.stringify(body));
     } catch (e) {
+      console.error("Relate lineage API failed:", e);
       res.statusCode = 500;
-      res.end(JSON.stringify({ error: e.message }));
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: "The Relate lineage query failed." }));
     }
   };
   return {
-    name: "relate-api",
+    name: "relate-lineage-api",
     configureServer: (s) => void s.middlewares.use("/api", handler),
     configurePreviewServer: (s) => void s.middlewares.use("/api", handler),
+    // ponytail: build-time snapshot of a fixed demo graph; needs a real server/Lambda if the graph becomes dynamic.
+    writeBundle({ dir }) {
+      conn ??= connectLineage();
+      const subjects = getSubjects(conn);
+      mkdirSync(`${dir}/api/lineage`, { recursive: true });
+      writeFileSync(`${dir}/api/subjects.json`, JSON.stringify(subjects));
+      for (const { id } of subjects) {
+        writeFileSync(`${dir}/api/lineage/${encodeURIComponent(id)}.json`, JSON.stringify(getLineage(conn, id)));
+      }
+    },
   };
 }
 
-export default defineConfig({ plugins: [react(), relateApi()] });
+export default defineConfig({ plugins: [react(), lineageApi()] });

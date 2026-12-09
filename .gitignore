@@ -4,3 +4,4 @@ data/raw/
 bench/cases/
 .cypherlite/
 *.log
+.playwright-mcp/

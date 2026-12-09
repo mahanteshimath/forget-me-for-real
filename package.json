@@ -1,5 +1,5 @@
 {
-  "name": "rare-disease-graph",
+  "name": "forget-me-for-real",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -10,6 +10,7 @@
     "fetch-data": "node scripts/fetch-data.mjs",
     "build-graph": "node scripts/build-graph.mjs",
     "benchmark": "node scripts/benchmark.mjs",
+    "build-demo": "node scripts/build-lineage-demo.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"

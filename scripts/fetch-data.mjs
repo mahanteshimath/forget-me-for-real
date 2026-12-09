@@ -7,6 +7,7 @@ const FILES = {
   "phenotype.hpoa": `${HPO}/phenotype.hpoa`,
   "genes_to_disease.txt": `${HPO}/genes_to_disease.txt`,
   "all_phenopackets.zip": "https://github.com/monarch-initiative/phenopacket-store/releases/download/0.1.27/all_phenopackets.zip",
+  "synthea_sample_data_csv.zip": "https://synthetichealth.github.io/synthea-sample-data/downloads/latest/synthea_sample_data_csv_latest.zip",
 };
 
 await mkdir("data/raw", { recursive: true });

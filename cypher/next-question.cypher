@@ -3,6 +3,6 @@
 UNWIND $top AS c
 MATCH (d:Disease {id: c.id})-[h:HAS_PHENOTYPE]->(p:Phenotype)
 WHERE NOT p.id IN $asked
-WITH p, sum(c.w * coalesce(h.frequency, 0.5)) AS mass, collect(d.name) AS diseases
+WITH p, sum(c.w * coalesce(h.frequency, 0.5)) AS mass, collect(DISTINCT d.name) AS diseases
 RETURN p.id AS id, p.name AS name, mass, diseases, p.ic AS ic
 ORDER BY mass * (1 - mass) * p.ic DESC LIMIT 5

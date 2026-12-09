@@ -1,31 +1,21 @@
-# Agent guide: ZebraTrail graph
+# Forget Me For Real — graph guide
 
-`data/hpo.rl` is a read-only Relate store of the Human Phenotype Ontology, rare diseases and genes.
-Query it with the `zebratrail` MCP server (`.vscode/mcp.json`, `.mcp.json`) or the CLI:
-`relate --database data/hpo.rl --read-only --mode envelope "<cypher>"`. Never open it for writing.
+`data/forget-me-demo.rl` is a generated Relate graph built from the public Synthea synthetic patient sample (`npm run fetch-data`, then `npm run build-demo`). The app and agent integrations must open it read-only when querying; `lib/lineage.js` seeds only this separate demo store. Do not write to `data/hpo.rl`, which belongs to the earlier ZebraTrail prototype.
 
 ## Graph model
 
 | Pattern | Meaning |
 | --- | --- |
-| `(:Phenotype {id, name, synonyms, definition, ic, diseases})` | HPO term. `ic` = information content (rarer = higher); `diseases` = how many diseases carry it or a subtype |
-| `(:Phenotype)-[:IS_A]->(:Phenotype)` | Child is a more specific kind of parent (a DAG, several parents allowed) |
-| `(:Disease {id, name, source, inheritance, phenotypes})` | OMIM / ORPHA / DECIPHER disease; `phenotypes` = number of annotations |
-| `(:Disease)-[:HAS_PHENOTYPE {frequency}]->(:Phenotype)` | Disease shows the finding; `frequency` 0..1 or null when unknown |
-| `(:Disease)-[:EXCLUDES]->(:Phenotype)` | Disease is known NOT to show the finding |
-| `(:Gene {id, symbol})-[:ASSOCIATED_WITH {type}]->(:Disease)` | Gene linked to the disease (`MENDELIAN`, ...) |
+| `(:Subject {id, title})` | Subject whose request is being traced |
+| `(:Subject)-[:HAS_RECORD]->(:Record)` | A source record tied to the subject |
+| `(:Record\|Derived\|Embedding)-[:DERIVED_INTO]->(:Derived\|Embedding)` | Data derived from an upstream object |
+| `(:Entity)-[:STORED_IN]->(:Store)` | A data object held by a named system |
+| `(:Entity)-[:CONSUMED_BY]->(:Consumer)` | A downstream service that uses the object |
 
-Ids: `HP:0001250`, `OMIM:154700`, `ORPHA:558`, `NCBIGene:2200`.
+All demo nodes carry a unique `id`, `kind`, `title`, `system`, `actionCode`, and proposed `action`. Subject-specific IDs use the first 8 characters of the Synthea patient id (e.g. `subject-5023649c`, `ehr-5023649c`, `emb-5023649c-1`); stores and consumers are shared (e.g. `vector-index`, `clinical-copilot`, `payer-<id>`).
 
-## Tasks
+## Query the graph
 
-Run the statements in `cypher/` with `read_cypher`; each file lists its parameters in its header.
+Run `cypher/lineage.cypher` with `{subject: "subject-5023649c"}` (the featured "Mahantesh Hiremath" patient). It returns paths from the subject through modeled records, derivatives, stores, and consumers. The app uses that same statement through its embedded Relate API.
 
-1. **Find HPO ids for symptoms** — `cypher/search.cypher` with `text` like `"seiz* AND fev*"`.
-2. **Rank diseases** — `cypher/rank.cypher` with
-   `{q: [...ids], absent: [], minIc: 2, beta: 0.25, fw: 0, wD: 0.1, cw: 1, sources: ["OMIM","ORPHA","DECIPHER"], pool: 200, limit: 10}`.
-3. **Explain one candidate** — `cypher/explain.cypher` with `{q, disease, minIc: 2, beta: 0.25, fw: 0}`; cite the `up`/`down` paths as evidence.
-4. **Ask the next question** — `cypher/next-question.cypher` with `top` = `[{id, w}]` from step 2 (weights sum to 1).
-5. **Gene panel** — `cypher/genes.cypher` with the same `top`.
-
-Always cite the graph path behind a claim. This is a research and education aid, not medical advice.
+Always distinguish a proposed action from an acknowledged deletion. This graph is synthetic and incomplete by design: a path query cannot discover unmodeled copies, third-party backups, or whether model weights require remediation. Never claim that the demo executed deletion.
