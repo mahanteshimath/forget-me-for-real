@@ -10,6 +10,7 @@ const EDGE_LABELS = {
   DERIVED_INTO: "derived into",
   STORED_IN: "stored in",
   CONSUMED_BY: "used by",
+  READ_BY: "read by",
 };
 
 // Everything upstream and downstream of the selected node, within the returned paths.
@@ -45,11 +46,11 @@ function layout(graph) {
         type: node.kind === "subject" ? "input" : node.kind === "consumer" ? "output" : "default",
         sourcePosition: Position.Right,
         targetPosition: Position.Left,
-        className: `lineage-node lineage-${node.kind} action-${node.actionCode}`,
+        className: `lineage-node lineage-${node.kind} action-${node.actionCode}${node.shared ? " is-shared" : ""}${node.status ? " is-restricted" : ""}`,
         data: {
           label: (
             <div title={node.description}>
-              <span>{node.kind}</span>
+              <span>{node.shared ? "shared chunk" : node.status ?? node.kind}</span>
               <b>{node.title}</b>
               <small>{node.system}</small>
             </div>
@@ -68,17 +69,18 @@ function layout(graph) {
   };
 }
 
-export default function LineageGraph({ graph, selectedId, onSelect }) {
+export default function LineageGraph({ graph, selectedId, onSelect, missed = new Set() }) {
   const elements = useMemo(() => layout(graph), [graph]);
   const lit = useMemo(() => reach(graph, selectedId), [graph, selectedId]);
   const nodes = useMemo(() => elements.nodes.map((node) => ({
     ...node,
-    className: `${node.className}${selectedId ? (node.id === selectedId ? " is-selected" : lit.has(node.id) ? " is-lit" : " is-dim") : ""}`,
-  })), [elements, lit, selectedId]);
+    className: `${node.className}${missed.has(node.id) ? " is-missed" : ""}${selectedId ? (node.id === selectedId ? " is-selected" : lit.has(node.id) ? " is-lit" : " is-dim") : ""}`,
+  })), [elements, lit, selectedId, missed]);
   const edges = useMemo(() => elements.edges.map((edge) => {
     const on = selectedId && lit.has(edge.source) && lit.has(edge.target);
-    return { ...edge, animated: Boolean(on), className: `${edge.className}${selectedId ? (on ? " is-lit" : " is-dim") : ""}` };
-  }), [elements, lit, selectedId]);
+    const gone = missed.has(edge.target);
+    return { ...edge, animated: Boolean(on), className: `${edge.className}${gone ? " is-missed" : ""}${selectedId ? (on ? " is-lit" : " is-dim") : ""}` };
+  }), [elements, lit, selectedId, missed]);
 
   return (
     <div className="lineage-flow" role="region" aria-label="Modeled data lineage from the selected subject to derived records, stores, and consuming services">

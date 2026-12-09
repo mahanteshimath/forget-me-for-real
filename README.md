@@ -1,65 +1,238 @@
 # Forget Me For Real
 
-**A deletion request is a graph problem.** Forget Me For Real traces a subject's source records through derived AI data, storage systems, and downstream consumers, then produces a deletion plan with the paths behind it.
+**One erasure request, every copy: a graph trace of a patient's data through notes, embeddings, training sets and CRMs, with a safe deletion plan, running live in Relate in your browser.**
 
-The demo is deliberately honest about its limits: it uses synthetic data, creates a **dry-run plan**, and does not connect to or delete anything from external systems. A lineage graph can only find copies represented in the graph; it cannot prove that uninstrumented systems or model weights no longer contain data.
+![Pick a patient, compare record-only deletion with the graph trace, check blast radius and findings, then verify](docs/demo.gif)
 
-## Run the demo
+Live demo: https://main.d1aovixihymb86.amplifyapp.com/ · Results: [docs/results.md](docs/results.md) · Built for the Relate by Neo4j Hackathon (not affiliated with or endorsed by Neo4j).
 
-Requirements: Node.js 20.19+ (22 LTS recommended).
+## Use case
 
-```powershell
-npm install
-npm run fetch-data   # downloads the public Synthea CSV sample (set NODE_OPTIONS=--use-system-ca behind a TLS-inspecting proxy)
-npm run build-demo
-npm run dev
-```
+A privacy officer receives an erasure request under **GDPR Art. 17** or **India's DPDP Act 2023 (s.12)**. Deleting the patient's chart is easy. The copies are what get missed: the visit notes generated from it, their embeddings in a RAG index, the row in a model's training set, the refill profile in the marketing CRM, the claims-mart rows behind a dashboard, the payer that got a copy. Today that hunt usually runs on spreadsheets and email threads between system owners, and nobody can say which services read which copies.
 
-Open the Vite URL (normally `http://localhost:5173`). Choose a Synthea patient, build the deletion plan, inspect the Relate lineage graph, and optionally export the plan as JSON.
+Forget Me For Real models that lineage as a graph and answers the officer's questions:
 
-`npm run build` also writes the query results to `dist/api/*.json`, so `dist` can be hosted statically (it is deployed to AWS Amplify as a manual zip deployment).
+- **Where is every copy?** A path from the subject to each record, derived copy, store, and reader.
+- **What would a record-only delete miss?** Across 12 patients, deleting the records alone reaches **72 of 182** personal-data objects and leaves **all 110** derived copies orphaned. A re-trace afterwards sees **0 paths**, so the job looks done when it isn't ([results](docs/results.md)).
+- **What can't I just delete?** Shared retrieval chunks that also hold another patient's text need **redaction, not deletion**. Records under a retention law are **restricted, not erased** (GDPR Art. 17(3)(b)).
+- **In what order?** Stop the readers, purge copies deepest-first, erase or restrict sources, then verify each store.
+- **What can't the graph see?** Services that read a store but have no lineage edge get flagged as **blind spots**.
+- **Did it work?** Simulate the plan inside a Relate transaction and re-trace: **0 erasable paths left, 6 restricted**. Then roll it back.
 
-The persistent Relate store is committed at `data/forget-me-demo.rl` (single-file mode, ~250 KB), so judges can open it without rebuilding. `npm run build-demo` regenerates it. It is separate from the existing read-only HPO store at `data/hpo.rl`.
+Healthcare is the example domain because the copies are realistic and the stakes are clear. It is not a HIPAA tool: US health privacy law gives patients rights to access and amend their records, not a general right to erasure. Who benefits: privacy and DPO teams, the platform owners who get the tickets, and auditors who want the *why* behind each action.
 
-In the app, click any node in the lineage map to highlight everything upstream and downstream of it. The dark "Relate" card shows the store file, the number of paths matched, the query time, and the Cypher that ran.
+## How it uses Relate
 
-## What the graph models
+**Mode: single file.** One committed store, [`data/forget-me-demo.rl`](data/forget-me-demo.rl) (~250 KB), opened three ways:
+
+| Where | How | Access |
+| --- | --- | --- |
+| Browser | `@relate/relate-wasm` loads the store's graph and runs every query live in the tab | in-memory copy; Simulate runs in a transaction and rolls back |
+| Node (build, self-check, benchmark) | `@relate/relate` embedded | read-only, except `build-demo`, which writes it |
+| CLI and MCP | `relate query` / `relate serve --mcp stdio` | `--read-only` |
+
+**Why this mode.** A lineage graph for one request is small, private, and worth versioning next to the code. A single file means no server: judges clone and run it, the browser runs the same Cypher as an agent, and the evidence ships with the repo. The live site has no backend and serves the store's snapshot as a static file plus the WASM engine.
+
+**What the graph models.**
 
 ```mermaid
 graph LR
-  S["Subject"] -- HAS_RECORD --> R["Source record"]
-  R -- DERIVED_INTO --> D["Redacted text / chunks"]
-  D -- DERIVED_INTO --> E["Embeddings / agent memory"]
-  E -- STORED_IN --> T["Vector or memory store"]
-  E -- CONSUMED_BY --> C["Downstream service"]
+  S[Subject] -- HAS_RECORD --> R[Record]
+  R -- GOVERNED_BY --> L[RetentionRule]
+  R -- DERIVED_INTO --> D[Derived: note, training row, CRM profile, mart rows]
+  D -- DERIVED_INTO --> E[Embedding / shared chunk]
+  R & D & E -- STORED_IN --> T[Store]
+  D & E -- CONSUMED_BY --> C[Consumer]
+  T -- READ_BY --> C
 ```
 
-The demo seeds 12 patients from the public [Synthea](https://synthea.mitre.org/) synthetic sample (MITRE) in `lib/lineage.js`. Source records (chart, problem list, medications, claims, labs, imaging) come from the Synthea rows; the derived AI artifacts (visit notes, embeddings, training rows, reminder profiles, claims-mart rows), stores, and consumers are modeled on a typical health system. One patient is renamed to the featured demo name. `cypher/lineage.cypher` traverses the graph from the selected subject over `HAS_RECORD`, `DERIVED_INTO`, `STORED_IN`, and `CONSUMED_BY` relationships. The interface turns each reachable entity into an action item: erase, purge or verify storage, manually review, or validate a consumer.
+217 nodes and 515 relationships: 12 subjects, 72 records, 110 derived copies (one shared chunk mixes two patients' notes), 16 stores (10 internal systems, 6 third-party payers), 6 consumers (2 with no lineage), and 2 retention rules.
 
-| Entity | Purpose |
-| --- | --- |
-| `Subject` | The person whose deletion request is being traced |
-| `Record`, `Derived`, `Embedding` | Source and downstream data objects |
-| `Store` | Database, archive, index, warehouse, or dataset |
-| `Consumer` | Service that may retrieve or use the data |
+**The queries** live in [`cypher/`](cypher), one file per question, shared by the browser, the CLI, the benchmark and agents:
 
-The training example is intentionally marked for manual review: removing a training row does not automatically establish whether a model needs retraining or other remediation.
+| File | Question | Relate features |
+| --- | --- | --- |
+| `trace` | every path from the subject | quantified path pattern `(()-[:A\|B]->()){1,8}` |
+| `blast_radius` | everything downstream of one node, all subjects | `->+` |
+| `shared_chunks` | copies that also hold another subject | two-direction variable-length paths |
+| `retention_blocks` | records a law says to keep | `GOVERNED_BY` + `date()` |
+| `deletion_order` | safe sequence: readers, copies, sources, stores | QPP, `max(length(p))` |
+| `blind_spots` | readers of a store with no lineage edge | `NOT EXISTS {}` subquery |
+| `holders` | reverse lookup: which subjects a store still holds | `->*` |
+| `search` | full-text search over every record and copy | `SEARCH … FULLTEXT INDEX` (BM25) |
+| `simulate_erasure` | apply the plan (writes; disposable copies only) | multi-statement, `DETACH DELETE` |
+| `verify` | erasable vs restricted paths left | conditional `count` |
 
-## Agent access with MCP
+In the app, open **View the Cypher** to see each file and press **PROFILE** to see Relate's operator tree with rows and timings.
 
-Build the demo store first, then start the Relate MCP server in read-only mode:
+### Architecture
+
+```mermaid
+graph LR
+  Z[Synthea CSV sample] -->|npm run build-demo, optional| L[lib/lineage.js loader]
+  L --> RL[(data/forget-me-demo.rl)]
+  RL -->|vite plugin: /api/graph.json| W[Browser: Relate WASM + React Flow]
+  RL --> CLI[relate query]
+  RL --> MCP[relate serve --mcp stdio]
+  RL --> B[npm run benchmark]
+  Q[cypher/*.cypher] --> W & CLI & MCP & B
+```
+
+## Setup and run
+
+Requirements: Node.js 20.19+ or 22.12+.
+
+```bash
+npm install
+npm run dev        # http://localhost:5173, served from the committed data/forget-me-demo.rl
+```
+
+That's it. Optional:
+
+```bash
+npm run benchmark  # record-only vs graph for all 12 subjects, writes docs/results.md
+npm run build      # static site in dist/ (graph snapshot + WASM), as deployed to AWS Amplify
+npm run fetch-data # download the public Synthea CSV sample to data/raw/
+npm run build-demo # rebuild data/forget-me-demo.rl from it and run the self-check
+```
+
+Behind a TLS-inspecting proxy, set `NODE_OPTIONS=--use-system-ca` for `fetch-data`.
+
+### Query it from the Relate CLI
+
+Install the CLI:
 
 ```powershell
-npm run build-demo
+irm https://relatedb.ai/install.ps1 | iex            # Windows
+```
+```bash
+curl -sSfL https://relatedb.ai/install.sh | bash     # macOS / Linux
+```
+
+Five questions, with real output from the committed store (`relate` 1.6.0):
+
+```bash
+# 1. Which patients does the RAG vector index still hold?
+relate query -d data/forget-me-demo.rl --read-only --param store=vector-index < cypher/holders.cypher
+```
+```text
+| "subject-43dbb5e5" | "Rodney Hessel"        | 4 | ["Note embedding 3", "Note embedding 2", "Note embedding 1"] |
+| "subject-843db947" | "Wilbur Goldner"       | 4 | ["Note embedding 3", "Note embedding 2", "Note embedding 1"] |
+| "subject-339a269d" | "Anjanette Konopelski" | 3 | ...                                                         |
+... 12 rows
+```
+
+```bash
+# 2. What kinds of objects does Rodney Hessel's request reach?
+relate query -d data/forget-me-demo.rl --read-only --param subject=subject-43dbb5e5 \
+  "MATCH (s:Subject {id: \$subject})-[:HAS_RECORD|DERIVED_INTO|STORED_IN|CONSUMED_BY|READ_BY]->+(n)
+   RETURN n.kind AS kind, count(DISTINCT n) AS objects ORDER BY kind"
+```
+```text
+consumer,6  derived,6  embedding,4  record,6  store,11        (elapsed_ms 7.8)
+```
+
+```bash
+# 3. Which records must be kept, and until when?
+relate query -d data/forget-me-demo.rl --read-only --param subject=subject-43dbb5e5 \
+  "MATCH (s:Subject {id: \$subject})-[:HAS_RECORD]->(r)-[:GOVERNED_BY]->(rule:RetentionRule)
+   RETURN r.title AS record, rule.law AS law, r.lastYear + rule.years AS keepUntil ORDER BY keepUntil DESC"
+```
+```text
+| "EHR chart"               | "M.G.L. c.111 §70 (Massachusetts)" | 2046 |
+| "Imaging (10 studies)"    | "M.G.L. c.111 §70 (Massachusetts)" | 2046 |
+| "Labs & vitals (3694)"    | "M.G.L. c.111 §70 (Massachusetts)" | 2046 |
+| "Problem list (8 active)" | "M.G.L. c.111 §70 (Massachusetts)" | 2046 |
+| "Claims (285)"            | "Example organizational policy"    | 2033 |
+```
+
+```bash
+# 4. Which services read this patient's data with no lineage behind them?
+relate query -d data/forget-me-demo.rl --read-only --param subject=subject-43dbb5e5 < cypher/blind_spots.cypher
+```
+```text
+| "ds-notebooks"    | "Data-science notebooks"  | "Analytics warehouse"           | 1 |
+| "ds-notebooks"    | "Data-science notebooks"  | "Risk-model training set"       | 1 |
+| "support-chatbot" | "Patient support chatbot" | "RAG vector index (OpenSearch)" | 4 |
+```
+
+```bash
+# 5. Full-text: whose records mention diabetes?
+relate query -d data/forget-me-demo.rl --read-only --param text=diabetes \
+  "MATCH (n:Entity) SEARCH n IN (FULLTEXT INDEX entity_text FOR \$text LIMIT 5) SCORE AS score
+   MATCH (s:Subject)-[:HAS_RECORD|DERIVED_INTO]->+(n) RETURN s.title AS subject, n.title AS title, round(score, 2) AS score"
+```
+```text
+| "Wilbur Goldner" | "Problem list (13 active)" | 1.88 |
+| "Eloise Heller"  | "Problem list (8 active)"  | 1.6  |
+| "Eduardo Senger" | "Problem list (13 active)" | 1.29 |
+| "Lani Schaefer"  | "Problem list (10 active)" | 1.25 |
+```
+
+(On Windows PowerShell, pipe a file instead of `<`: `Get-Content cypher/holders.cypher | relate query ...`, and write `` `$subject `` instead of `\$subject`.)
+
+### Ask from an agent (MCP)
+
+[`.vscode/mcp.json`](.vscode/mcp.json) and [`.mcp.json`](.mcp.json) (Claude Code) already start:
+
+```bash
 relate serve --mcp stdio --database data/forget-me-demo.rl --read-only
 ```
 
-The checked-in VS Code and Claude Code MCP configurations point at this generated store. Read `AGENTS.md` for the graph schema and example query.
+Then ask, for example: *"Using the forget-me-for-real graph, which services would still return Rodney Hessel's visit notes after we delete his EHR chart, and which of them have no lineage?"* [AGENTS.md](AGENTS.md) gives agents the schema and the named queries.
 
-## Data boundary
+### Optional: push to Neo4j Aura
 
-All records are Synthea synthetic patients; no real patient data is used. Apart from the one-time `fetch-data` download, no network service is contacted. The JSON manifest is a proposed action list, not proof of completion. To make this production-grade, a deployment would need complete lineage instrumentation, authenticated deletion APIs, per-system acknowledgements, retry/error tracking, and a defensible policy for backups and trained models.
+The store's `Entity.id` uniqueness constraint gives `relate push` a merge key, so the same graph can be mirrored to Aura for a team:
 
-## Existing HPO assets
+```bash
+relate push --to aura.env --database data/forget-me-demo.rl --dry-run
+```
+```text
+entity                              total  created  updated  skipped  warn  merge key  policy  batches
+Consumer:Entity                         6        6        0        0     0  id         add           1
+Entity:Record                          72       72        0        0     0  id         add           1
+Entity:Subject                         12       12        0        0     0  id         add           1
+(Entity)-[:DERIVED_INTO]->(Entity)    110      110        0        0     0             add           1
+(Entity)-[:STORED_IN]->(Entity)       193      193        0        0     0             add           1
+...
+```
 
-The repository retains the earlier ZebraTrail HPO graph, Cypher statements, and data-building scripts. This app does not open or modify `data/hpo.rl`; its lineage database is separate.
+This is a dry run only; the demo was not pushed to a live Aura instance.
+
+## Results
+
+From [docs/results.md](docs/results.md) (`npm run benchmark`, 12 Synthea subjects, simulations on throwaway copies):
+
+| | Record-only delete | Forget Me (graph) |
+| --- | ---: | ---: |
+| Personal-data objects found | 72 / 182 (40%) | 182 / 182 (100%) |
+| Derived copies orphaned | 110 of 110 | 0 (1 shared chunk kept for the other patient, queued for redaction) |
+| Re-trace after delete | 0 paths (false "done") | 0 erasable, 72 restricted under retention |
+| Shared-chunk conflicts caught | 0 | 2 (one chunk, seen from both patients) |
+| Retention blocks found | 0 | 60 |
+| Blind-spot readers flagged | 0 | 36 |
+
+Query medians on a 217-node / 515-relationship store, embedded Relate in Node on a laptop: `trace` 2.6 ms, `deletion_order` 1.1 ms, `verify` 0.4 ms, `search` 0.2 ms. The browser shows its own WASM timings live. These show interactive speed at this size; they are not a scaling claim.
+
+## Where the data lives
+
+- **Real (synthetic) rows:** 12 patients from the public [Synthea](https://synthea.mitre.org/) sample by MITRE: names, ages, towns, encounters, conditions, medications, claims, observations, imaging studies, payers. No real patient data.
+- **Modeled:** everything derived from those rows (visit notes, embeddings, the shared chunk, training rows, CRM profiles, mart rows), the 10 internal stores, the 6 consumers and their read edges, and the 2 retention rules. The billing rule is an illustrative policy. The Massachusetts rule follows M.G.L. c.111 §70, simplified to "20 years after last activity". Not legal advice.
+- **Files:** `data/forget-me-demo.rl` is the store. `data/raw/` (gitignored) holds the optional Synthea download. `dist/api/graph.json` is the build-time snapshot that the browser loads into Relate WASM.
+- **Network:** the app makes no calls besides loading its own files. Nothing leaves the browser; Simulate changes only the in-tab copy and rolls back.
+
+## Limitations
+
+A lineage graph only knows what was modeled. It cannot discover unmodeled copies, third-party backups, logs, or whether trained model weights need remediation (training rows are marked *review*). "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
+
+## Disclosure
+
+- **Relate features used:** embedded Node API, WASM in the browser (transactions with rollback, PROFILE plans), the CLI, MCP server, single-file `.rl` store, uniqueness constraint, property indexes, full-text index with `SEARCH`, quantified path patterns, `EXISTS`/`COUNT` subqueries, `relate push --dry-run`.
+- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
+- **AI tools:** GitHub Copilot (agent mode in VS Code) helped write code, Cypher, tests, the benchmark and these docs. I chose the design and checked the outputs.
+- **Reused code:** this repo began from my earlier ZebraTrail prototype (an HPO rare-disease graph). That code is not part of this entry: it was moved to the [`zebratrail`](https://github.com/mahanteshimath/forget-me-for-real/tree/zebratrail) branch, and nothing on `main` uses it.
+
+## License
+
+[MIT](LICENSE).

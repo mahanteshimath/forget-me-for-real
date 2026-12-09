@@ -1,207 +1,342 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import LineageGraph, { reach } from "./LineageGraph.jsx";
-import LINEAGE_CYPHER from "../cypher/lineage.cypher?raw";
+import { CYPHER, openRelate } from "./relate.js";
 
-const REPO = "https://github.com/mahanteshimath/neo4J-relatedb";
-
-async function requestJson(url, options) {
-  const response = await fetch(url, options);
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
-  return body;
-}
-
-const ACTION_TITLES = {
-  erase: "Erase source and derived data",
-  purge: "Purge or verify storage",
-  review: "Manual review required",
-  verify: "Validate downstream consumers",
-};
+const REPO = "https://github.com/mahanteshimath/forget-me-for-real";
 
 const STAGES = [
   ["record", "Source records", "HAS_RECORD"],
-  ["derived", "Derived data & embeddings", "DERIVED_INTO"],
+  ["derived", "Derived copies & embeddings", "DERIVED_INTO"],
   ["store", "Storage systems", "STORED_IN"],
-  ["consumer", "Consuming services", "CONSUMED_BY"],
+  ["consumer", "Services that read them", "CONSUMED_BY · READ_BY"],
 ];
+const PHASES = { 1: "Stop the readers", 2: "Purge copies, deepest first", 3: "Erase or restrict sources", 4: "Verify each store" };
+const STATUSES = ["proposed", "acknowledged", "verified"];
+const QUERY_NAMES = ["trace", "shared_chunks", "retention_blocks", "deletion_order", "blind_spots", "blast_radius", "holders", "search", "simulate_erasure", "verify"];
 const stageOf = (kind) => (kind === "embedding" ? "derived" : kind);
+// What "delete the patient record" reaches without lineage: the subject and its directly linked records.
+const recordOnly = (node) => node.kind === "subject" || node.kind === "record";
 
-function downloadManifest(subject, nodes) {
-  const manifest = {
-    title: "Forget Me For Real — simulated deletion plan",
-    generatedAt: new Date().toISOString(),
-    subject: { id: subject.id, name: subject.title, synthetic: true },
-    execution: "dry-run — no external systems were contacted",
-    coverage: "Only entities and lineage edges represented in the demo graph are included.",
-    actions: nodes
-      .filter((node) => node.kind !== "subject")
-      .map(({ id, title, kind, system, actionCode, action, description }) => ({
-        target: id,
-        title,
-        kind,
-        system,
-        actionCode,
-        action,
-        description,
-      })),
-  };
-  const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "forget-me-deletion-plan.json";
+function download(name, type, text) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: name });
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Metrics({ graph }) {
-  const artifacts = graph.nodes.filter((node) => ["record", "derived", "embedding"].includes(node.kind)).length;
-  const systems = new Set(graph.nodes.filter((node) => node.kind !== "subject").map((node) => node.system)).size;
-  const reviews = graph.nodes.filter((node) => node.actionCode === "review").length;
-  const consumers = graph.nodes.filter((node) => node.kind === "consumer").length;
-  const values = [
-    [artifacts, "tracked data objects"],
-    [systems, "systems in scope"],
-    [reviews, "need manual review"],
-    [consumers, "consuming services"],
-  ];
-  return (
-    <dl className="impact-metrics">
-      {values.map(([value, label]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-    </dl>
-  );
+const csvCell = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+
+function planRows(order, why, statuses) {
+  return order.map((row, i) => ({
+    step: i + 1,
+    phase: `${row.phase}. ${PHASES[row.phase]}`,
+    target: row.id,
+    title: row.title,
+    kind: row.kind,
+    system: row.system,
+    actionCode: row.actionCode,
+    action: row.action,
+    why: (why[row.id] ?? []).join(" → "),
+    status: statuses[row.id] ?? "proposed",
+  }));
 }
 
-function ActionPlan({ graph, subject }) {
-  const groups = useMemo(() => {
-    const grouped = new Map();
-    for (const node of graph.nodes.filter((item) => item.kind !== "subject")) {
-      const entries = grouped.get(node.actionCode) ?? [];
-      entries.push(node);
-      grouped.set(node.actionCode, entries);
-    }
-    return [...grouped.entries()];
-  }, [graph]);
+function PlanView({ plan }) {
+  if (!plan) return null;
+  const lines = [];
+  const walk = (op, depth) => {
+    lines.push(`${"  ".repeat(depth)}${op.operator}${op.details ? `  ${op.details}` : ""}  · rows ${op.actual?.rows ?? "?"} · ${op.actual?.time_ms?.toFixed(2) ?? "?"} ms`);
+    for (const child of op.children ?? []) walk(child, depth + 1);
+  };
+  walk(plan.root, 0);
+  return <pre className="plan-tree">{lines.join("\n")}</pre>;
+}
 
+function Receipt({ relate, graph, bootError, subjectId }) {
+  const [name, setName] = useState("trace");
+  const [plan, setPlan] = useState(null);
+  const [planError, setPlanError] = useState("");
+  useEffect(() => { setPlan(null); setPlanError(""); }, [name, subjectId]);
+  const params = { subject: subjectId, node: "vector-index", store: "vector-index", text: "diabetes" };
+  const profile = () => {
+    try { setPlan(relate.profile(name, params)); } catch (e) { setPlanError(e.message); }
+  };
   return (
-    <section className="plan-panel" aria-labelledby="plan-title">
-      <div className="panel-heading">
-        <div>
-          <span className="step-number">03</span>
-          <h2 id="plan-title">Dry-run deletion plan for {subject.title}</h2>
+    <aside className="receipt" aria-label="Relate query receipt">
+      <div className="receipt-head">
+        <span className={`pulse${!relate && !bootError ? " is-busy" : ""}`} />
+        {bootError ? "Relate failed to start" : relate ? "Relate WASM · live in this tab" : "Loading Relate WASM…"}
+      </div>
+      <dl>
+        <div><dt>Store (snapshot of)</dt><dd><code>{relate?.store ?? "data/forget-me-demo.rl"}</code></dd></div>
+        <div><dt>Whole store</dt><dd className="num">{relate ? `${relate.counts.nodes} nodes · ${relate.counts.relationships} rels` : "—"}</dd></div>
+        <div><dt>Engine start + load</dt><dd className="num">{relate ? `${relate.bootMs} ms` : "—"}</dd></div>
+        <div><dt>Paths walked</dt><dd className="num">{graph?.paths ?? "—"}</dd></div>
+        <div><dt>Trace query</dt><dd className="num">{graph ? `${graph.ms} ms` : "—"}</dd></div>
+      </dl>
+      <details>
+        <summary>View the Cypher (same files as the CLI and MCP)</summary>
+        <div className="query-tabs" role="tablist" aria-label="Named queries">
+          {QUERY_NAMES.map((q) => (
+            <button key={q} role="tab" aria-selected={q === name} className={q === name ? "is-on" : ""} onClick={() => setName(q)}>{q}</button>
+          ))}
         </div>
-        <button className="secondary-button" onClick={() => downloadManifest(subject, graph.nodes)}>Export manifest (JSON)</button>
-      </div>
-      <Metrics graph={graph} />
-      <div className="action-groups">
-        {groups.map(([code, entries], index) => (
-          <div className="action-group" key={code} style={{ "--i": index }}>
-            <h3><span className={`action-dot dot-${code}`} />{ACTION_TITLES[code]}<small>{entries.length}</small></h3>
-            <ul>
-              {entries.map((node) => (
-                <li key={node.id}>
-                  <span><b>{node.title}</b><small>{node.system} · {node.description}</small></span>
-                  <em className={`action-tag tag-${code}`}>{node.action}</em>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
-      <p className="boundary-note">
-        This is a plan, not an erasure receipt. It cannot verify systems not represented here, third-party backups,
-        or whether trained model weights require remediation.
-      </p>
-    </section>
+        <pre>{CYPHER[name]}</pre>
+        {name !== "simulate_erasure" && (
+          <button className="ghost-button" onClick={profile} disabled={!relate}>PROFILE this query in the browser</button>
+        )}
+        {planError && <p className="error-message">{planError}</p>}
+        <PlanView plan={plan} />
+      </details>
+    </aside>
   );
 }
 
-function Inspector({ graph, nodeId, onClose }) {
+function Inspector({ relate, graph, nodeId, onClose }) {
   const node = graph.nodes.find((item) => item.id === nodeId);
   const lit = useMemo(() => reach(graph, nodeId), [graph, nodeId]);
+  const blast = useMemo(() => relate.run("blast_radius", { node: nodeId }), [relate, nodeId]);
+  const holders = useMemo(() => (node?.kind === "store" ? relate.run("holders", { store: nodeId }) : null), [relate, node, nodeId]);
   if (!node) return null;
-  const affected = reach(graph, nodeId, false).size - 1;
   return (
     <aside className="inspector" aria-live="polite">
       <button className="inspector-close" onClick={onClose} aria-label="Clear selection">×</button>
       <span className={`kind-chip kind-${stageOf(node.kind)}`}>{node.kind}</span>
       <h3>{node.title}</h3>
       <p>{node.description}</p>
+      <code>{node.id}</code>
       <dl>
         <div><dt>System</dt><dd>{node.system}</dd></div>
         <div><dt>Proposed action</dt><dd>{node.action}</dd></div>
-        <div><dt>Connected in this request</dt><dd className="num">{lit.size - 1} objects · {affected} downstream</dd></div>
+        <div><dt>In this request</dt><dd className="num">{lit.size - 1} connected objects</dd></div>
+        <div>
+          <dt>Blast radius</dt>
+          <dd><span className="num">{blast.rows.length}</span> downstream, all patients{blast.rows.length ? `: ${blast.rows.slice(0, 4).map((r) => r.title).join(", ")}${blast.rows.length > 4 ? "…" : ""}` : ""} <small className="num">({blast.ms} ms)</small></dd>
+        </div>
+        {holders && (
+          <div>
+            <dt>Still holds data for</dt>
+            <dd><span className="num">{holders.rows.length}</span> patients: {holders.rows.slice(0, 4).map((r) => r.subject).join(", ")}{holders.rows.length > 4 ? "…" : ""}</dd>
+          </div>
+        )}
       </dl>
-      <code>{node.id}</code>
     </aside>
   );
 }
 
-function RelateReceipt({ graph, loading }) {
-  const query = graph?.query;
+function Search({ relate, onPick }) {
+  const [text, setText] = useState("");
+  const [result, setResult] = useState(null);
+  const submit = (event) => {
+    event.preventDefault();
+    if (!text.trim()) return;
+    try { setResult(relate.run("search", { text: text.trim() })); } catch (e) { setResult({ error: e.message }); }
+  };
   return (
-    <aside className="receipt" aria-label="Relate query receipt">
-      <div className="receipt-head"><span className={`pulse${loading ? " is-busy" : ""}`} />Relate · embedded · read-only</div>
-      <dl>
-        <div><dt>Store</dt><dd><code>{query?.store ?? "data/forget-me-demo.rl"}</code></dd></div>
-        <div><dt>Paths matched</dt><dd className="num">{query?.paths ?? "—"}</dd></div>
-        <div><dt>Nodes · links</dt><dd className="num">{graph ? `${graph.nodes.length} · ${graph.edges.length}` : "—"}</dd></div>
-        <div><dt>Query time</dt><dd className="num">{query ? `${query.ms} ms` : "—"}</dd></div>
-      </dl>
-      <details>
-        <summary>View the Cypher</summary>
-        <pre>{LINEAGE_CYPHER.trim()}</pre>
-      </details>
-    </aside>
+    <form className="search" onSubmit={submit} role="search">
+      <label htmlFor="search">Or search every record and copy (full-text index)</label>
+      <div className="search-row">
+        <input id="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. diabetes, sepsis, prediab*" disabled={!relate} />
+        <button className="secondary-button" disabled={!relate}>Search</button>
+      </div>
+      {result?.error && <p className="error-message">{result.error}</p>}
+      {result?.rows && (
+        <ul className="search-results">
+          {!result.rows.length && <li className="muted">No matches.</li>}
+          {result.rows.slice(0, 6).map((r) => (
+            <li key={`${r.subjectId}:${r.id}`}>
+              <button type="button" onClick={() => onPick(r.subjectId, r.id)}><b>{r.subject}</b><small>{r.title}</small></button>
+            </li>
+          ))}
+          {result.rows.length > 0 && <li className="muted num">{result.rows.length} hits · {result.ms} ms</li>}
+        </ul>
+      )}
+    </form>
+  );
+}
+
+function Findings({ findings }) {
+  const { shared, retention, blind } = findings;
+  return (
+    <section className="findings" aria-labelledby="findings-title">
+      <div className="panel-heading">
+        <div><span className="step-number">03</span><h2 id="findings-title">What a flat table can't tell you</h2></div>
+      </div>
+      <div className="finding-grid">
+        <article className="finding finding-shared">
+          <h3>Shared chunks <small className="num">{shared.rows.length}</small></h3>
+          <p>Copies built from this patient <em>and</em> someone else. Deleting them damages the other record, so they need <b>redaction and re-embedding, not deletion</b>.</p>
+          {shared.rows.map((r) => (
+            <div className="two-way" key={`${r.id}:${r.otherId}`}>
+              <ol>{r.ourPath.map((step, i) => <li key={i}>{step}</li>)}</ol>
+              <ol className="theirs">{r.theirPath.map((step, i) => <li key={i}>{step}</li>)}</ol>
+            </div>
+          ))}
+          {!shared.rows.length && <p className="muted">None: every copy of this patient's data is theirs alone.</p>}
+        </article>
+        <article className="finding finding-rule">
+          <h3>Retention blocks <small className="num">{retention.rows.length}</small></h3>
+          <p>GDPR Art. 17(3)(b) lets a legal duty to keep records override erasure. These sources get <b>restricted, not erased</b>.</p>
+          <ul>
+            {retention.rows.map((r) => (
+              <li key={r.id}><b>{r.record}</b><small>{r.law} · {r.years} yrs from {r.lastActivity} → keep until <span className="num">{r.keepUntil}</span></small></li>
+            ))}
+          </ul>
+        </article>
+        <article className="finding finding-blind">
+          <h3>Blind spots <small className="num">{blind.rows.length}</small></h3>
+          <p>Services that read a store holding this patient's data, but no lineage edge says what they read. The plan can't verify them, so it says so.</p>
+          <ul>
+            {blind.rows.map((r) => <li key={`${r.id}:${r.store}`}><b>{r.consumer}</b><small>reads {r.store} · {r.objects} of this patient's objects inside</small></li>)}
+          </ul>
+        </article>
+      </div>
+    </section>
+  );
+}
+
+function Plan({ relate, subject, graph, order, statuses, setStatuses, simulation, onSimulate, onReset }) {
+  const rows = planRows(order.rows, graph.why, statuses);
+  const exportJson = () => download("forget-me-deletion-plan.json", "application/json", JSON.stringify({
+    title: "Forget Me For Real: dry-run erasure plan",
+    generatedAt: new Date().toISOString(),
+    subject: { id: subject.id, name: subject.title, synthetic: true },
+    execution: "dry run; no external system was contacted",
+    coverage: "Only objects and lineage edges modeled in the demo graph are included.",
+    steps: rows,
+  }, null, 2));
+  const exportCsv = () => {
+    const keys = Object.keys(rows[0] ?? {});
+    download("forget-me-deletion-plan.csv", "text/csv", [keys.join(","), ...rows.map((r) => keys.map((k) => csvCell(r[k])).join(","))].join("\n"));
+  };
+  const advance = (id) => setStatuses((s) => ({ ...s, [id]: STATUSES[(STATUSES.indexOf(s[id] ?? "proposed") + 1) % STATUSES.length] }));
+
+  return (
+    <section className="plan-panel" aria-labelledby="plan-title">
+      <div className="panel-heading">
+        <div><span className="step-number">04</span><h2 id="plan-title">Dry-run erasure plan for {subject.title}</h2></div>
+        <div className="plan-actions">
+          <button className="secondary-button" onClick={exportCsv}>CSV</button>
+          <button className="secondary-button" onClick={exportJson}>JSON</button>
+          <button className="secondary-button" onClick={() => window.print()}>Print</button>
+        </div>
+      </div>
+      <div className="simulate">
+        {simulation ? (
+          <>
+            <p role="status">
+              <b className="num">{simulation.erasablePaths}</b> erasable paths remaining · <b className="num">{simulation.restrictedPaths}</b> paths kept under restriction.
+              <small> Simulated inside a Relate transaction in this tab, then re-traced. Nothing outside the browser changed.</small>
+            </p>
+            <button className="secondary-button" onClick={onReset}>Reset (roll back)</button>
+          </>
+        ) : (
+          <>
+            <p>Apply the plan to the in-browser copy, then re-run the trace to check what is left.</p>
+            <button className="primary-button compact" onClick={onSimulate} disabled={!relate}>Simulate erasure in this tab</button>
+          </>
+        )}
+      </div>
+      <div className="table-wrap">
+        <table className="plan-table">
+          <thead>
+            <tr><th>#</th><th>Object</th><th>Action</th><th>Why (graph path)</th><th>Status</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((row, i) => (
+              <Fragment key={row.target}>
+                {(i === 0 || rows[i - 1].phase !== row.phase) && (
+                  <tr className="phase-row"><th colSpan={5}>{row.phase}</th></tr>
+                )}
+                <tr className={`kind-${stageOf(row.kind)}`}>
+                  <td className="num">{row.step}</td>
+                  <td><b><i className="kind-swatch" />{row.title}</b><small>{row.system}</small></td>
+                  <td><em className={`action-tag tag-${row.actionCode}`}>{row.action}</em></td>
+                  <td className="why">{row.why}</td>
+                  <td><button className={`status status-${row.status}`} onClick={() => advance(row.target)} title="Click to advance (simulated workflow)">{row.status}</button></td>
+                </tr>
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="boundary-note">
+        This is a plan, not an erasure receipt. Statuses are a simulated workflow. The graph can't see copies nobody
+        modeled, third-party backups, or whether trained model weights need remediation; blind spots above are where
+        the model already knows it is incomplete.
+      </p>
+    </section>
   );
 }
 
 export default function App() {
+  const [relate, setRelate] = useState(null);
+  const [bootError, setBootError] = useState("");
   const [subjects, setSubjects] = useState([]);
   const [subjectId, setSubjectId] = useState("");
   const [graph, setGraph] = useState(null);
-  const [loadingSubjects, setLoadingSubjects] = useState(true);
-  const [loadingGraph, setLoadingGraph] = useState(false);
-  const [planReady, setPlanReady] = useState(false);
+  const [findings, setFindings] = useState(null);
+  const [mode, setMode] = useState("graph");
   const [selectedId, setSelectedId] = useState(null);
+  const [statuses, setStatuses] = useState({});
+  const [simulation, setSimulation] = useState(null);
   const [error, setError] = useState("");
   const planRef = useRef(null);
+  const pendingSelect = useRef(null);
 
   useEffect(() => {
-    let active = true;
-    requestJson("/api/subjects.json")
-      .then((items) => {
-        if (!active) return;
-        setSubjects(items);
-        setSubjectId((items.find((item) => item.title === "Mahantesh Hiremath") ?? items[0])?.id ?? "");
+    openRelate()
+      .then((db) => {
+        const list = db.run("subjects").rows;
+        setRelate(db);
+        setSubjects(list);
+        setSubjectId((list.find((s) => s.featured) ?? list[0])?.id ?? "");
       })
-      .catch((cause) => active && setError(cause.message))
-      .finally(() => active && setLoadingSubjects(false));
-    return () => { active = false; };
+      .catch((e) => setBootError(e.message));
   }, []);
 
-  useEffect(() => {
-    if (!subjectId) return;
-    const controller = new AbortController();
-    setLoadingGraph(true);
-    setGraph(null);
-    setPlanReady(false);
-    setSelectedId(null);
-    setError("");
-    requestJson(`/api/lineage/${encodeURIComponent(subjectId)}.json`, { signal: controller.signal })
-      .then(setGraph)
-      .catch((cause) => {
-        if (cause.name !== "AbortError") setError(cause.message);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingGraph(false);
+  const query = (id) => {
+    try {
+      setGraph(relate.trace(id));
+      setFindings({
+        shared: relate.run("shared_chunks", { subject: id }),
+        retention: relate.run("retention_blocks", { subject: id }),
+        blind: relate.run("blind_spots", { subject: id }),
+        order: relate.run("deletion_order", { subject: id }),
       });
-    return () => controller.abort();
-  }, [subjectId]);
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
+  };
 
   useEffect(() => {
-    if (planReady) planRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [planReady]);
+    if (!relate || !subjectId) return;
+    relate.reset();
+    setSimulation(null);
+    setStatuses({});
+    setSelectedId(pendingSelect.current);
+    pendingSelect.current = null;
+    query(subjectId);
+  }, [relate, subjectId]);
+
+  const simulate = () => {
+    try {
+      const result = relate.simulate(subjectId);
+      setSimulation(result);
+      setStatuses(Object.fromEntries(findings.order.rows.map((r) => [r.id, "verified"])));
+      setSelectedId(null);
+      setGraph(relate.trace(subjectId));
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  const reset = () => {
+    relate.reset();
+    setSimulation(null);
+    setStatuses({});
+    query(subjectId);
+  };
 
   const subject = subjects.find((item) => item.id === subjectId);
   const counts = useMemo(() => {
@@ -209,6 +344,9 @@ export default function App() {
     for (const node of graph?.nodes ?? []) tally[stageOf(node.kind)] = (tally[stageOf(node.kind)] ?? 0) + 1;
     return tally;
   }, [graph]);
+  const missed = useMemo(() => new Set(mode === "naive" ? (graph?.nodes ?? []).filter((n) => !recordOnly(n)).map((n) => n.id) : []), [graph, mode]);
+  const reached = (graph?.nodes.length ?? 0) - 1;
+  const naiveReached = (graph?.nodes ?? []).filter((n) => n.kind === "record").length;
 
   return (
     <div className="forget-app">
@@ -216,7 +354,7 @@ export default function App() {
       <header className="forget-header">
         <a className="forget-brand" href="/" aria-label="Forget Me For Real home">
           <span className="forget-mark" aria-hidden>F</span>
-          <span><b>Forget Me For Real</b><small>Deletion lineage on Relate</small></span>
+          <span><b>Forget Me For Real</b><small>Erasure lineage on Relate</small></span>
         </a>
         <nav className="header-nav" aria-label="Project">
           <a href={REPO} target="_blank" rel="noreferrer">Source on GitHub ↗</a>
@@ -227,16 +365,19 @@ export default function App() {
       <main className="forget-main">
         <section className="intro">
           <div className="intro-copy">
-            <span className="eyebrow">A deletion request is a graph problem</span>
+            <span className="eyebrow">For the privacy officer handling an erasure request</span>
             <h1>Find every copy.<br /><em>Follow every consequence.</em></h1>
             <p>
-              “Delete my data” rarely means one row. It means the chart, the visit notes generated from it, the
-              embeddings of those notes, the vector index that holds them, and the copilot that answers from them.
-              This demo walks those relationships in an embedded Relate graph and turns them into a plan.
+              A patient asks to be forgotten under GDPR Art. 17 or India's DPDP Act 2023. Deleting the chart is the
+              easy part. The visit notes generated from it, their embeddings in a RAG index, the training rows and the
+              marketing CRM are the copies that get missed. Today that hunt runs on spreadsheets and email threads between
+              teams. Here it is a graph traversal, running in Relate inside this browser tab.
             </p>
           </div>
-          <RelateReceipt graph={graph} loading={loadingGraph} />
+          <Receipt relate={relate} graph={graph} bootError={bootError} subjectId={subjectId} />
         </section>
+
+        {bootError && <p className="error-banner" role="alert">Could not start the in-browser Relate graph: {bootError}. Try reloading; the app needs WebAssembly.</p>}
 
         <div className="forget-workspace" id="workspace">
           <section className="request-panel" aria-labelledby="request-title">
@@ -245,60 +386,81 @@ export default function App() {
             </div>
             <label htmlFor="subject">Patient (Synthea synthetic)</label>
             <div className="select-wrap">
-              <select id="subject" value={subjectId} onChange={(event) => setSubjectId(event.target.value)} disabled={loadingSubjects || !subjects.length}>
-                {loadingSubjects && <option>Loading demo data…</option>}
+              <select id="subject" value={subjectId} onChange={(event) => setSubjectId(event.target.value)} disabled={!subjects.length}>
+                {!subjects.length && <option>{bootError ? "Unavailable" : "Starting Relate…"}</option>}
                 {subjects.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
               </select>
             </div>
             {subject && <p className="request-copy">{subject.description}</p>}
             <ol className="stage-list" aria-label="What the traversal found">
               {STAGES.map(([kind, label, rel]) => (
-                <li key={kind}>
+                <li key={kind} className={mode === "naive" && kind !== "record" ? "is-missed" : ""}>
                   <i className={`kind-swatch kind-${kind}`} />
                   <span>{label}<small>{rel}</small></span>
                   <b className="num">{graph ? counts[kind] ?? 0 : <span className="skeleton-dot" />}</b>
                 </li>
               ))}
             </ol>
-            <button className="primary-button" onClick={() => setPlanReady(true)} disabled={!graph || loadingGraph}>
-              {loadingGraph ? "Tracing lineage…" : planReady ? "Plan ready below" : "Build deletion plan"} <span aria-hidden>{planReady ? "↓" : "→"}</span>
+            <Search relate={relate} onPick={(id, node) => { if (id === subjectId) setSelectedId(node); else { pendingSelect.current = node; setSubjectId(id); } }} />
+            <button className="primary-button" onClick={() => planRef.current?.scrollIntoView({ behavior: "smooth" })} disabled={!graph}>
+              See the erasure plan <span aria-hidden>↓</span>
             </button>
           </section>
 
           <section className="graph-panel" aria-labelledby="graph-title">
             <div className="panel-heading">
               <div><span className="step-number">02</span><h2 id="graph-title">Lineage map</h2></div>
-              <span className="graph-hint">Click any node to trace its blast radius</span>
+              <div className="toggle" role="radiogroup" aria-label="Deletion approach">
+                <button role="radio" aria-checked={mode === "graph"} className={mode === "graph" ? "is-on" : ""} onClick={() => setMode("graph")}>Graph trace</button>
+                <button role="radio" aria-checked={mode === "naive"} className={mode === "naive" ? "is-on" : ""} onClick={() => setMode("naive")}>Record-only delete</button>
+              </div>
             </div>
-            {error ? <p className="error-message" role="alert">{error}</p> : null}
+            <p className="graph-hint" aria-live="polite">
+              {!graph ? "Waiting for Relate…" : mode === "naive"
+                ? <>Deleting from the patient record reaches <b className="num">{naiveReached}</b> of <b className="num">{reached}</b> objects. The <b className="num">{reached - naiveReached}</b> greyed out are missed.</>
+                : simulation ? <>After the simulated erasure: what the trace still reaches.</>
+                : <>The trace reaches <b className="num">{reached}</b> objects over <b className="num">{graph.edges.length}</b> links. Click any node for its blast radius.</>}
+            </p>
+            {error && <p className="error-message" role="alert">{error}</p>}
             <div className="graph-stage">
-              {loadingGraph && (
-                <div className="graph-skeleton" aria-label="Querying the Relate graph">
+              {!graph && !bootError && (
+                <div className="graph-skeleton" aria-label="Starting the Relate graph">
                   {[0, 1, 2, 3, 4].map((col) => (
                     <div key={col}>{Array.from({ length: [1, 4, 5, 4, 3][col] }, (_, row) => <span key={row} style={{ "--d": `${(col + row) * 70}ms` }} />)}</div>
                   ))}
                 </div>
               )}
-              {!loadingGraph && graph && <LineageGraph graph={graph} selectedId={selectedId} onSelect={setSelectedId} />}
-              {!loadingGraph && !graph && !error && <p className="graph-placeholder">Waiting for the demo graph.</p>}
-              {graph && selectedId && <Inspector graph={graph} nodeId={selectedId} onClose={() => setSelectedId(null)} />}
+              {graph && graph.nodes.length > 0 && <LineageGraph graph={graph} selectedId={selectedId} onSelect={setSelectedId} missed={missed} />}
+              {graph && !graph.nodes.length && <p className="graph-placeholder">No paths remain from this subject.</p>}
+              {graph && selectedId && graph.nodes.some((n) => n.id === selectedId) && (
+                <Inspector relate={relate} graph={graph} nodeId={selectedId} onClose={() => setSelectedId(null)} />
+              )}
             </div>
             <div className="lineage-legend" aria-label="Graph legend">
               <span><i className="kind-swatch kind-subject" />subject</span>
               {STAGES.map(([kind, label]) => <span key={kind}><i className={`kind-swatch kind-${kind}`} />{label.toLowerCase()}</span>)}
+              <span><i className="kind-swatch kind-shared" />shared chunk (redact)</span>
             </div>
           </section>
         </div>
 
-        {error && <p className="error-banner" role="alert">Could not load the Relate demo graph: {error}</p>}
+        {findings && <Findings findings={findings} />}
         <div ref={planRef} className="plan-anchor">
-          {planReady && graph && subject && <ActionPlan graph={graph} subject={subject} />}
+          {findings && graph && subject && (
+            <Plan relate={relate} subject={subject} graph={graph} order={findings.order} statuses={statuses} setStatuses={setStatuses}
+              simulation={simulation} onSimulate={simulate} onReset={reset} />
+          )}
         </div>
       </main>
 
       <footer className="forget-footer">
-        <p><b>Important:</b> the graph shows only modeled lineage. The demo builds a dry-run plan; it does not delete data or prove that uninstrumented copies are gone.</p>
-        <p>Patients from the public <a href="https://synthea.mitre.org/" target="_blank" rel="noreferrer">Synthea</a> sample · Graph by <a href="https://neo4j.com/" target="_blank" rel="noreferrer">Relate</a> · <a href={REPO} target="_blank" rel="noreferrer">Source</a></p>
+        <p><b>Important:</b> the graph shows only modeled lineage. This demo builds a dry-run plan; it does not delete data or prove that unmodeled copies are gone. Not legal advice.</p>
+        <p>
+          Built for the Relate by Neo4j Hackathon; not affiliated with or endorsed by Neo4j. Patients from the public{" "}
+          <a href="https://synthea.mitre.org/" target="_blank" rel="noreferrer">Synthea</a> sample · Graph engine{" "}
+          <a href="https://relatedb.ai/" target="_blank" rel="noreferrer">Relate</a> (WebAssembly) ·{" "}
+          <a href={REPO} target="_blank" rel="noreferrer">Source (MIT)</a>
+        </p>
       </footer>
     </div>
   );
