@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import PathGraph from "./PathGraph.jsx";
+import published from "./examples.json";
 
 const post = (url, body) =>
   fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
@@ -7,7 +8,8 @@ const pct = (f) => (f == null ? "frequency n/a" : `${Math.round(f * 100)}%`);
 const monarch = (id) => `https://monarchinitiative.org/${id}`;
 const MODES = { "Autosomal dominant inheritance": "AD", "Autosomal recessive inheritance": "AR", "X-linked recessive inheritance": "XLR", "X-linked dominant inheritance": "XLD", "X-linked inheritance": "XL", "Mitochondrial inheritance": "Mito", "Somatic mutation": "Somatic" };
 
-// Real presentations: the first is a textbook connective-tissue case, the others are published patients from phenopacket-store.
+// A textbook presentation, then held-out published patients from phenopacket-store (src/examples.json),
+// each with the diagnosis confirmed in the paper.
 const EXAMPLES = [
   {
     label: "Tall, long fingers, dislocated lenses",
@@ -20,26 +22,32 @@ const EXAMPLES = [
       { id: "HP:0000767", name: "Pectus excavatum" },
     ],
   },
+  ...published,
 ];
 
 function SymptomSearch({ onAdd }) {
   const [text, setText] = useState("");
-  const [hits, setHits] = useState([]);
+  const [found, setFound] = useState({ text: "", hits: [] });
   const [active, setActive] = useState(0);
+  const pending = useRef(null); // Enter pressed before this text's results arrived: { absent }
+  const hits = found.hits;
+  const pick = (h, absent = false) => (onAdd(h, absent), setText(""), setFound({ text: "", hits: [] }), (pending.current = null));
   useEffect(() => {
-    if (text.trim().length < 2) return setHits([]);
+    if (text.trim().length < 2) return setFound({ text, hits: [] });
     const ctl = new AbortController();
     const t = setTimeout(() => {
-      fetch(`/api/search?text=${encodeURIComponent(text)}`, { signal: ctl.signal }).then((r) => r.json()).then((h) => (setHits(h), setActive(0)), () => {});
+      fetch(`/api/search?text=${encodeURIComponent(text)}`, { signal: ctl.signal })
+        .then((r) => r.json())
+        .then((h) => (pending.current && h.length ? pick(h[0], pending.current.absent) : (setFound({ text, hits: h }), setActive(0))), () => {});
     }, 120);
     return () => (clearTimeout(t), ctl.abort());
   }, [text]);
-  const pick = (h, absent = false) => (onAdd(h, absent), setText(""), setHits([]));
   const onKey = (e) => {
     if (e.key === "ArrowDown") (setActive((a) => Math.min(a + 1, hits.length - 1)), e.preventDefault());
     else if (e.key === "ArrowUp") (setActive((a) => Math.max(a - 1, 0)), e.preventDefault());
-    else if (e.key === "Enter" && hits[active]) pick(hits[active], e.shiftKey);
-    else if (e.key === "Escape") setHits([]);
+    else if (e.key === "Enter" && found.text === text && hits[active]) pick(hits[active], e.shiftKey);
+    else if (e.key === "Enter" && text.trim().length >= 2) pending.current = { absent: e.shiftKey };
+    else if (e.key === "Escape") setFound({ text, hits: [] });
   };
   return (
     <div className="search">
@@ -89,6 +97,7 @@ export default function App() {
   const [explain, setExplain] = useState(null);
   const [skip, setSkip] = useState(0);
   const [meta, setMeta] = useState(null);
+  const [example, setExample] = useState(null);
   const ids = (l) => l.map((t) => t.id);
 
   useEffect(() => void fetch("/api/meta").then((r) => r.json()).then(setMeta), []);
@@ -161,14 +170,14 @@ export default function App() {
             <div className="examples">
               <h3>Try an example</h3>
               {EXAMPLES.map((ex) => (
-                <button key={ex.label} onClick={() => (setAbsent([]), setPresent(ex.present))}>
+                <button key={ex.label + ex.source} onClick={() => (setAbsent([]), setPresent(ex.present), setExample(ex.target ? ex : null))}>
                   <b>{ex.label}</b>
                   <small>{ex.source}</small>
                 </button>
               ))}
             </div>
           )}
-          {present.length > 0 && <button className="link" onClick={() => (setPresent([]), setAbsent([]))}>Clear patient</button>}
+          {present.length > 0 && <button className="link" onClick={() => (setPresent([]), setAbsent([]), setExample(null))}>Clear patient</button>}
 
           {question && (
             <div className="card question">
@@ -201,6 +210,15 @@ export default function App() {
         <section className="differential" aria-label="Differential diagnosis">
           <h2>Differential {result?.ms != null && <small>{result.ms} ms in Relate</small>}</h2>
           {!present.length && <p className="empty">Add findings or pick an example. Findings are matched through the Human Phenotype Ontology graph: a patient's "focal motor seizure" fully matches a disease annotated with "Seizure", because the graph knows one is a kind of the other.</p>}
+          {example && result && (() => {
+            const at = ranked.findIndex((d) => d.id === example.target.id || d.alsoIds.includes(example.target.id));
+            return (
+              <p className="verdict">
+                Diagnosis confirmed in the paper ({example.source.split(" · ")[0]}): <b>{example.target.label}</b> ({example.target.gene}) —{" "}
+                {at >= 0 ? <>ranked <b>#{at + 1}</b> here</> : "not in the top 20"}; exact term matching ranks it {typeof example.exactRank === "number" ? `#${example.exactRank}` : example.exactRank}.
+              </p>
+            );
+          })()}
           <ol className="ranked">
             {ranked.map((d, i) => {
               const explained = d.qBest.filter((x) => x > 0).length;

@@ -8,8 +8,8 @@ import { open, CYPHER } from "../lib/graph.js";
 
 const db = open();
 const conn = db.connect();
-// Connections on one store run statements concurrently (each on its own worker thread).
-const pool = Array.from({ length: Math.max(1, availableParallelism() - 2) }, () => db.connect());
+// Connections on one store run statements concurrently (each on its own worker thread); gains flatten past ~4.
+const pool = Array.from({ length: Math.min(6, Math.max(1, availableParallelism() - 2)) }, () => db.connect());
 const maxTest = Number(process.argv[2]) || Infinity;
 const sources = ["OMIM"];
 const ALL = 1_000_000;
@@ -80,7 +80,7 @@ async function evaluate(set, grid) {
 }
 
 console.log(`tuning on ${pool.length} connections…`);
-const tuned = await evaluate(tune, [0, 0.25, 0.5, 1].flatMap((beta) => [0, 0.5].map((fw) => ({ minIc: 2, beta, fw }))));
+const tuned = await evaluate(tune, [0, 0.25, 0.5].flatMap((beta) => [0, 0.5].map((fw) => ({ minIc: 2, beta, fw }))));
 const best = Object.entries(tuned.results).filter(([k]) => k !== "exact").sort((a, b) => b[1].top10 - a[1].top10 || b[1].top1 - a[1].top1)[0][0];
 const [minIc, beta, fw, wD, cw] = [...best.matchAll(/=([\d.]+)/g)].map((m) => Number(m[1]));
 console.table(Object.fromEntries([["exact", tuned.results.exact], ...Object.entries(tuned.results).filter(([k]) => k !== "exact").sort((a, b) => b[1].top10 - a[1].top10 || b[1].top1 - a[1].top1).slice(0, 12)]));

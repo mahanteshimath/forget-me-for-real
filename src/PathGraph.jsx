@@ -67,7 +67,7 @@ export default function PathGraph({ paths, disease }) {
   const { nodes, edges } = useMemo(() => build(paths, disease), [paths, disease]);
   return (
     <div className="flow" role="img" aria-label={`Graph of how the patient's findings connect to ${disease.name}`}>
-      <ReactFlow key={disease.id + paths.length} colorMode="light" nodes={nodes} edges={edges} fitView minZoom={0.2} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}>
+      <ReactFlow key={disease.id + paths.length} forceColorMode="light" nodes={nodes} edges={edges} fitView minZoom={0.2} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}>
         <Background gap={18} size={1} />
         <Controls showInteractive={false} />
       </ReactFlow>
