@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "zebratrail": {
+      "command": "relate",
+      "args": ["serve", "--mcp", "stdio", "--database", "data/hpo.rl", "--read-only"]
+    }
+  }
+}

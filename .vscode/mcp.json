@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "zebratrail": {
+      "type": "stdio",
+      "command": "relate",
+      "args": ["serve", "--mcp", "stdio", "--database", "${workspaceFolder}/data/hpo.rl", "--read-only"]
+    }
+  }
+}
