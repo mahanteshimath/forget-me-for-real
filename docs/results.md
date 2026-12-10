@@ -60,20 +60,37 @@ shows the query works on this model; real recall depends on how stray copies are
 
 | Query (cypher/*.cypher) | Rows | Median ms |
 | --- | ---: | ---: |
-| trace | 53 | 4.40 |
-| blast_radius | 2 | 0.09 |
-| shared_chunks | 1 | 0.35 |
-| retention_blocks | 5 | 0.15 |
-| deletion_order | 33 | 1.81 |
-| blind_spots | 3 | 0.22 |
-| holders | 12 | 0.67 |
-| search | 4 | 0.15 |
-| verify | 1 | 0.40 |
-| suspected_copies | 5 | 1.76 |
-| subjects | 12 | 0.08 |
+| trace | 53 | 8.76 |
+| blast_radius | 2 | 0.31 |
+| shared_chunks | 1 | 0.82 |
+| retention_blocks | 5 | 0.54 |
+| deletion_order | 33 | 3.79 |
+| blind_spots | 3 | 0.63 |
+| holders | 12 | 1.48 |
+| search | 4 | 0.43 |
+| verify | 1 | 1.12 |
+| suspected_copies | 5 | 3.37 |
+| subjects | 12 | 0.25 |
 
 Timings are for a 225-node / 523-relationship store on one laptop. They show the queries are interactive at this size;
 they are not a scaling claim. The browser runs the same files in Relate WASM and shows its own timings live.
+
+## Scaling (same model, more Synthea subjects)
+
+Each row rebuilds the graph from the public Synthea sample with `syntheaLineage(zip, n)` (`SUBJECTS=n` for `npm run build-demo`)
+and seeds a temp store. The sample has 100 patients that pass the demo's filter (alive, 3+ encounters, medications), so
+100 is the largest size measured; 1,000 subjects would need a bigger Synthea run, which was not done. Timings are
+medians over every subject in that graph (one run each after a warm-up), embedded Relate in Node on the same machine.
+The planted orphans always belong to that graph's featured subject.
+
+| Subjects | Nodes | Relationships | Record-only finds | Graph finds | Planted orphans found | False positives | trace ms | deletion_order ms | suspected_copies ms | verify ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 5.54 | 3.34 | 3.42 | 1.56 |
+| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 7.09 | 3.81 | 5.25 | 1.65 |
+| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 6.66 | 3.85 | 4.92 | 1.56 |
+
+These are the only sizes measured. They show per-request queries stay interactive as the graph grows 7x; they say nothing about
+millions of subjects or about stores other than Relate's single-file mode.
 
 ## Limits
 
