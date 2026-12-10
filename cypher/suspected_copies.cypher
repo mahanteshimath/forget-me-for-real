@@ -14,7 +14,7 @@ CALL (s, words) {
   RETURN n, score, 'vector' AS via
 }
 WITH s, n, max(CASE via WHEN 'text' THEN score END) AS textScore, max(CASE via WHEN 'vector' THEN score END) AS vectorScore
-WHERE NOT (n:Subject OR n:Store OR n:Consumer OR n:RetentionRule)
+WHERE NOT (n:Subject OR n:Store OR n:Consumer OR n:RetentionRule OR n:ErasureRequest)
   AND NOT EXISTS { (s)-[:HAS_RECORD|DERIVED_INTO]->+(n) }
 WITH s, n, textScore, vectorScore, [t IN s.identifiers WHERE toLower(n.text) CONTAINS toLower(t)] AS matched
 WHERE s.identifiers[1] IN matched AND size(matched) >= 2

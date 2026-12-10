@@ -3,6 +3,10 @@
     "forget-me-for-real": {
       "command": "relate",
       "args": ["serve", "--mcp", "stdio", "--database", "data/forget-me-demo.rl", "--read-only"]
+    },
+    "forget-me-guard": {
+      "command": "node",
+      "args": ["mcp/guard.mjs"]
     }
   }
 }

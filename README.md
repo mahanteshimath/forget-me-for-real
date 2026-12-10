@@ -53,7 +53,7 @@ graph LR
   T -- READ_BY --> C
 ```
 
-222 nodes and 520 relationships: 12 subjects, 72 records, 110 derived copies (one shared chunk mixes two patients' notes), 16 stores (10 internal systems, 6 third-party payers), 6 consumers (2 with no lineage), 2 retention rules, and 5 planted "orphan" copies that mention the featured patient but have no lineage edge (see [Suspected copies](#suspected-copies-no-lineage)).
+225 nodes and 523 relationships: 12 subjects, 72 records, 110 derived copies (one shared chunk mixes two patients' notes), 16 stores (10 internal systems, 6 third-party payers), 6 consumers (2 with no lineage), 2 retention rules, 3 synthetic pending erasure requests (for the [agent guard](#agent-guard)), and 5 planted "orphan" copies that mention the featured patient but have no lineage edge (see [Suspected copies](#suspected-copies-no-lineage)).
 
 ### Suspected copies (no lineage)
 
@@ -199,6 +199,42 @@ relate serve --mcp stdio --database data/forget-me-demo.rl --read-only
 
 Then ask, for example: *"Using the forget-me-for-real graph, which services would still return Rodney Hessel's visit notes after we delete his EHR chart, and which of them have no lineage?"* [AGENTS.md](AGENTS.md) gives agents the schema and the named queries.
 
+### Agent guard
+
+The raw MCP server answers any Cypher. [`mcp/guard.mjs`](mcp/guard.mjs) is a second, narrow MCP server for agents that *write* data:
+it opens the same store read-only with embedded Relate and exposes three tools, each backed by a named `cypher/` file.
+
+| Tool | Query | Answers |
+| --- | --- | --- |
+| `can_store(subject, target_store)` | `can_store` | `deny` while the subject has a pending `(:ErasureRequest)` or the store is not in the graph; else `allow` |
+| `erasure_plan(subject)` | `deletion_order` + `suspected_copies` | the ordered, proposed plan plus suspected copies to investigate |
+| `who_holds(store)` | `holders` | which subjects a store still holds |
+
+```bash
+npm run mcp:guard          # stdio; already registered as "forget-me-guard" in .mcp.json and .vscode/mcp.json
+npm test                   # node:test calls the handlers directly: deny for a pending subject, allow for another
+```
+
+Three subjects carry a synthetic pending request. Prompt: *"Before you add Rodney Hessel's discharge summary to the RAG index, check the forget-me-guard."*
+The agent calls `can_store` and gets back (real output):
+
+```json
+{
+  "subject": "subject-43dbb5e5",
+  "name": "Rodney Hessel",
+  "store": "vector-index",
+  "storeTitle": "RAG vector index (OpenSearch)",
+  "decision": "deny",
+  "reason": "Pending erasure request request-43dbb5e5 (GDPR Art. 17 / DPDP Act 2023 s.12, received 2026-12-01): writing a new copy would create data the erasure must then chase.",
+  "path": [
+    "subject-43dbb5e5",
+    "request-43dbb5e5"
+  ]
+}
+```
+
+The guard is advisory: it only helps if the agent (or its tool wrapper) calls it before writing.
+
 ### Optional: push to Neo4j Aura
 
 The store's `Entity.id` uniqueness constraint gives `relate push` a merge key, so the same graph can be mirrored to Aura for a team:
@@ -247,7 +283,8 @@ A lineage graph only knows what was modeled. `suspected_copies` can flag unmodel
 ## Disclosure
 
 - **Relate features used:** embedded Node API, WASM in the browser (transactions with rollback, PROFILE plans), the CLI, MCP server, single-file `.rl` store, uniqueness constraint, property indexes, full-text index with `SEARCH`, quantified path patterns, `EXISTS`/`COUNT` subqueries, `relate push --dry-run`.
-- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
+- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/sdk`) and [zod](https://zod.dev) for the agent guard, the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
+- **AI tools:** code and docs were written with help from an AI coding assistant (GitHub Copilot). The toy embedding is local code, not an AI model; the app calls no AI service.
 ## License
 
 [MIT](LICENSE).

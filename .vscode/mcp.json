@@ -4,6 +4,11 @@
       "type": "stdio",
       "command": "relate",
       "args": ["serve", "--mcp", "stdio", "--database", "${workspaceFolder}/data/forget-me-demo.rl", "--read-only"]
+    },
+    "forget-me-guard": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${workspaceFolder}/mcp/guard.mjs"]
     }
   }
 }

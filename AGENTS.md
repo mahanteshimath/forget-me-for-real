@@ -16,6 +16,7 @@ All nodes carry the `:Entity` label plus one kind label, and a unique `id`, `kin
 | `(:Entity)-[:STORED_IN]->(:Store)` | A system holding the object (payers are third-party stores) |
 | `(:Derived\|Embedding)-[:CONSUMED_BY]->(:Consumer)` | A service known to use that exact object |
 | `(:Store)-[:READ_BY]->(:Consumer)` | A service reading a whole store; with no `CONSUMED_BY` edge it is a blind spot |
+| `(:Subject)-[:REQUESTED]->(:ErasureRequest {status, law, receivedOn})` | A synthetic pending erasure request (3 subjects, incl. the featured one) |
 
 An `Embedding` with `shared: true` (id `chunk-<a>-<b>`) mixes two subjects' notes: redact and re-embed, never delete. Subject-specific ids use the first 8 characters of the Synthea id (`subject-43dbb5e5`, `ehr-43dbb5e5`, `emb-43dbb5e5-1`). Stores and consumers are shared (`vector-index`, `clinical-copilot`, `payer-<id>`). The featured subject is `subject-43dbb5e5` (Rodney Hessel), who shares a chunk with `subject-843db947`. Five `orphan-*` objects mention him but have only a `STORED_IN` edge (no lineage): they are synthetic plants that `suspected_copies` should find and `trace` cannot.
 
@@ -34,6 +35,7 @@ An `Embedding` with `shared: true` (id `chunk-<a>-<b>`) mixes two subjects' note
 | `holders` | `store` | which subjects a store still holds |
 | `search` | `text` | full-text search (BM25) over every record and copy |
 | `verify` | `subject` | erasable vs restricted paths left (after a simulated erasure) |
+| `can_store` | `subject`, `store` | agent guard: `deny` if `(s)-[:REQUESTED]->(:ErasureRequest {status:'pending'})` exists or the store is untracked (served by `mcp/guard.mjs`) |
 
 ## Rules for answers
 
