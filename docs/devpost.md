@@ -14,7 +14,7 @@ Delete my data: Forget Me finds the 110 copies your patient database doesn't kno
 
 - Live demo: https://main.d1aovixihymb86.amplifyapp.com/
 - Repo: https://github.com/mahanteshimath/forget-me-for-real
-- Video: *(upload `brag-output/brag.mp4` to YouTube or Vimeo and paste the link here)*
+- Video: https://youtu.be/VBrTxx3J8bY
 
 ## Built with (tech tags)
 

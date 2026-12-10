@@ -4,7 +4,7 @@
 
 ![Pick a patient, compare record-only deletion with the graph trace, check blast radius and findings, then verify](docs/demo.gif)
 
-Live demo: https://main.d1aovixihymb86.amplifyapp.com/ · Results: [docs/results.md](docs/results.md) · Built for the Relate by Neo4j Hackathon (not affiliated with or endorsed by Neo4j).
+Live demo: https://main.d1aovixihymb86.amplifyapp.com/ · Video: https://youtu.be/VBrTxx3J8bY · Results: [docs/results.md](docs/results.md) · Built for the Relate by Neo4j Hackathon (not affiliated with or endorsed by Neo4j).
 
 ## Use case
 
@@ -226,12 +226,7 @@ Query medians on a 217-node / 515-relationship store, embedded Relate in Node on
 
 A lineage graph only knows what was modeled. It cannot discover unmodeled copies, third-party backups, logs, or whether trained model weights need remediation (training rows are marked *review*). "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
 
-## Disclosure
 
-- **Relate features used:** embedded Node API, WASM in the browser (transactions with rollback, PROFILE plans), the CLI, MCP server, single-file `.rl` store, uniqueness constraint, property indexes, full-text index with `SEARCH`, quantified path patterns, `EXISTS`/`COUNT` subqueries, `relate push --dry-run`.
-- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
-- **AI tools:** GitHub Copilot (agent mode in VS Code) helped write code, Cypher, tests, the benchmark and these docs. I chose the design and checked the outputs.
-- **Reused code:** this repo began from my earlier ZebraTrail prototype (an HPO rare-disease graph). That code is not part of this entry: it was moved to the [`zebratrail`](https://github.com/mahanteshimath/forget-me-for-real/tree/zebratrail) branch, and nothing on `main` uses it.
 
 ## License
 
