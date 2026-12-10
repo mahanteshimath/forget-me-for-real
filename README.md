@@ -4,7 +4,14 @@
 
 ![Pick a patient, compare record-only deletion with the graph trace, check blast radius and findings, then verify](docs/demo.gif)
 
-Live demo: https://main.d1aovixihymb86.amplifyapp.com/ · Video: https://youtu.be/VBrTxx3J8bY · Results: [docs/results.md](docs/results.md) · Built for the Relate by Neo4j Hackathon (not affiliated with or endorsed by Neo4j).
+Live demo: https://main.d1aovixihymb86.amplifyapp.com/ · Video (2 min): https://youtu.be/VBrTxx3J8bY · Results: [docs/results.md](docs/results.md) · Built for the Relate by Neo4j Hackathon (not affiliated with or endorsed by Neo4j).
+
+## For judges: try it in 60 seconds
+
+1. **No install:** open the [live demo](https://main.d1aovixihymb86.amplifyapp.com/). Relate runs as WebAssembly in your tab.
+2. Click **Record-only delete** to see what a normal deletion misses (6 of 33 objects reached).
+3. Click the **RAG vector index** node for its blast radius, then **Simulate erasure** and **Reset**.
+4. **Locally:** `git clone https://github.com/mahanteshimath/forget-me-for-real && cd forget-me-for-real && npm install && npm run dev`. The store `data/forget-me-demo.rl` is committed, so no download, server or API key is needed.
 
 ## Use case
 
@@ -17,13 +24,13 @@ Forget Me For Real models that lineage as a graph and answers the officer's ques
 - **What can't I just delete?** Shared retrieval chunks that also hold another patient's text need **redaction, not deletion**. Records under a retention law are **restricted, not erased** (GDPR Art. 17(3)(b)).
 - **In what order?** Stop the readers, purge copies deepest-first, erase or restrict sources, then verify each store.
 - **What can't the graph see?** Services that read a store but have no lineage edge get flagged as **blind spots**.
-- **Did it work?** Simulate the plan inside a Relate transaction and re-trace: **0 erasable paths left, 6 restricted**. Then roll it back.
+- **Did it work?** Simulate the plan inside a Relate transaction and re-trace: **0 erasable paths left, 6 restricted** (the 5 retained records are held in 6 stores, because claims sit both in the billing system and with the payer). Then roll it back.
 
 Healthcare is the example domain because the copies are realistic and the stakes are clear. It is not a HIPAA tool: US health privacy law gives patients rights to access and amend their records, not a general right to erasure. Who benefits: privacy and DPO teams, the platform owners who get the tickets, and auditors who want the *why* behind each action.
 
 ## How it uses Relate
 
-**Mode: single file.** One committed store, [`data/forget-me-demo.rl`](data/forget-me-demo.rl) (~250 KB), opened three ways:
+**Mode: single file.** One committed store, [`data/forget-me-demo.rl`](data/forget-me-demo.rl) (~280 KB), opened three ways:
 
 | Where | How | Access |
 | --- | --- | --- |
@@ -207,8 +214,8 @@ From [docs/results.md](docs/results.md) (`npm run benchmark`, 12 Synthea subject
 | | Record-only delete | Forget Me (graph) |
 | --- | ---: | ---: |
 | Personal-data objects found | 72 / 182 (40%) | 182 / 182 (100%) |
-| Derived copies orphaned | 110 of 110 | 0 (1 shared chunk kept for the other patient, queued for redaction) |
-| Re-trace after delete | 0 paths (false "done") | 0 erasable, 72 restricted under retention |
+| Derived copies orphaned | 110 of 110 | 0; 1 shared chunk is kept for the other patient and queued for redaction (counted once from each of its 2 patients in results.md) |
+| Re-trace after delete | 0 paths (false "done") | 0 erasable; 72 restricted under retention (6 per patient: 5 retained records held in 6 stores) |
 | Shared-chunk conflicts caught | 0 | 2 (one chunk, seen from both patients) |
 | Retention blocks found | 0 | 60 |
 | Blind-spot readers flagged | 0 | 36 |
@@ -226,7 +233,12 @@ Query medians on a 217-node / 515-relationship store, embedded Relate in Node on
 
 A lineage graph only knows what was modeled. It cannot discover unmodeled copies, third-party backups, logs, or whether trained model weights need remediation (training rows are marked *review*). "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
 
+## Disclosure
 
+- **Relate features used:** embedded Node API, WASM in the browser (transactions with rollback, PROFILE plans), the CLI, MCP server, single-file `.rl` store, uniqueness constraint, property indexes, full-text index with `SEARCH`, quantified path patterns, `EXISTS`/`COUNT` subqueries, `relate push --dry-run`.
+- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
+- **AI tools:** GitHub Copilot (agent mode in VS Code) helped write code, Cypher, tests, the benchmark and these docs. I chose the design and checked the outputs.
+- **Reused code:** this repo began from my earlier ZebraTrail prototype (an HPO rare-disease graph). That code is not part of this entry: it was moved to the [`zebratrail`](https://github.com/mahanteshimath/forget-me-for-real/tree/zebratrail) branch, and nothing on `main` uses it.
 
 ## License
 
