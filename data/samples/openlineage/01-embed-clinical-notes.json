@@ -1,0 +1,27 @@
+{
+  "eventType": "COMPLETE",
+  "eventTime": "2026-12-02T03:14:07.512Z",
+  "producer": "https://github.com/OpenLineage/OpenLineage/tree/1.24.0/integration/spark",
+  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
+  "run": { "runId": "0193a1c2-7e4b-7a10-9f2e-3b8c41d0e001" },
+  "job": {
+    "namespace": "notes-pipeline",
+    "name": "embed_clinical_notes.summarise_and_embed",
+    "facets": {
+      "jobType": {
+        "_producer": "https://github.com/OpenLineage/OpenLineage/tree/1.24.0/integration/spark",
+        "_schemaURL": "https://openlineage.io/spec/facets/2-0-3/JobTypeJobFacet.json#/$defs/JobTypeJobFacet",
+        "processingType": "BATCH",
+        "integration": "SPARK",
+        "jobType": "JOB"
+      }
+    }
+  },
+  "inputs": [
+    { "namespace": "s3://note-archive", "name": "notes/2026/note-43dbb5e5-1" },
+    { "namespace": "s3://note-archive", "name": "notes/2026/note-43dbb5e5-2" }
+  ],
+  "outputs": [
+    { "namespace": "opensearch://vector-index", "name": "rag.summary-emb-43dbb5e5" }
+  ]
+}

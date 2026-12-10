@@ -1,0 +1,10 @@
+{
+  "kind": "command",
+  "name": "openlineage-to-lineage",
+  "version": "0.1.0",
+  "protocol": "2025-06-18",
+  "flags": [],
+  "positional": {"name": "PATH"},
+  "commit": "whole-import",
+  "executable": "openlineage-to-lineage.ts"
+}

@@ -36,6 +36,7 @@ An `Embedding` with `shared: true` (id `chunk-<a>-<b>`) mixes two subjects' note
 | `search` | `text` | full-text search (BM25) over every record and copy |
 | `verify` | `subject` | erasable vs restricted paths left (after a simulated erasure) |
 | `can_store` | `subject`, `store` | agent guard: `deny` if `(s)-[:REQUESTED]->(:ErasureRequest {status:'pending'})` exists or the store is untracked (served by `mcp/guard.mjs`) |
+| `import_openlineage` | `rows` (from `lib/openlineage.js`) | writes OpenLineage RunEvents as `DERIVED_INTO` / `STORED_IN` edges; **writes**, so temp copies only (`npm run import-openlineage`) |
 
 ## Rules for answers
 

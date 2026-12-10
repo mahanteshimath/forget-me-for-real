@@ -80,6 +80,8 @@ scores recall and false positives across every subject (see [docs/results.md](do
 | `search` | full-text search over every record and copy | `SEARCH … FULLTEXT INDEX` (BM25) |
 | `simulate_erasure` | apply the plan (writes; disposable copies only) | multi-statement, `DETACH DELETE` |
 | `verify` | erasable vs restricted paths left | conditional `count` |
+| `can_store` | may an agent write this subject's data to this store? | `OPTIONAL MATCH` on `(:ErasureRequest {status:'pending'})` |
+| `import_openlineage` | write OpenLineage RunEvents as lineage (writes; temp copies only) | `UNWIND` + `MERGE … ON CREATE SET`, conditional labels via `FOREACH` |
 
 In the app, open **View the Cypher** to see each file and press **PROFILE** to see Relate's operator tree with rows and timings.
 
@@ -235,6 +237,44 @@ The agent calls `can_store` and gets back (real output):
 
 The guard is advisory: it only helps if the agent (or its tool wrapper) calls it before writing.
 
+### From real metadata (OpenLineage)
+
+The demo graph is hand-modeled, but real pipelines already emit lineage. [OpenLineage](https://openlineage.io) RunEvents (from Spark, Airflow, dbt and others) name each job's input and output datasets, and that is exactly a `DERIVED_INTO` edge plus a `STORED_IN` edge. [`data/samples/openlineage/`](data/samples/openlineage) holds 3 sample events (synthetic, written for this demo): a notes pipeline embedding notes into the RAG vector index, an EHR → training-set job, and a claims → mart dbt model. The convention is that a dataset's store is the host of its namespace (`s3://note-archive` → `note-archive`) and its lineage id is the last segment of its name. A real catalog would need a mapping table.
+
+```bash
+npm run import-openlineage            # or: node scripts/import-openlineage.mjs <file-or-dir> --subject <id>
+```
+```text
+Read 3 OpenLineage RunEvents from 3 file(s) -> 4 input/output pairs.
+  note-43dbb5e5-1 --[notes-pipeline/embed_clinical_notes.summarise_and_embed]--> summary-emb-43dbb5e5 @ vector-index
+  note-43dbb5e5-2 --[notes-pipeline/embed_clinical_notes.summarise_and_embed]--> summary-emb-43dbb5e5 @ vector-index
+  ehr-43dbb5e5 --[ml-platform/readmission_model.build_training_set]--> readmit-train-43dbb5e5 @ training-dataset
+  claims-43dbb5e5 --[dbt-finance/marts.cost_per_member]--> cost-mart-43dbb5e5 @ warehouse
+
+trace.cypher for subject-43dbb5e5: 47 edges before, 54 after. New edges:
+  + claims-43dbb5e5 -[DERIVED_INTO]-> cost-mart-43dbb5e5
+  + cost-mart-43dbb5e5 -[STORED_IN]-> warehouse
+  + ehr-43dbb5e5 -[DERIVED_INTO]-> readmit-train-43dbb5e5
+  + note-43dbb5e5-1 -[DERIVED_INTO]-> summary-emb-43dbb5e5
+  + note-43dbb5e5-2 -[DERIVED_INTO]-> summary-emb-43dbb5e5
+  + readmit-train-43dbb5e5 -[STORED_IN]-> training-dataset
+  + summary-emb-43dbb5e5 -[STORED_IN]-> vector-index
+```
+
+The script seeds a **temp** copy of the graph, runs [`cypher/import_openlineage.cypher`](cypher/import_openlineage.cypher), re-runs `trace`, and deletes the copy; the committed store is never written. The three new copies then show up in `deletion_order` like any modeled copy (checked in `test/openlineage.test.mjs`).
+
+The same mapping ships as a **Relate extension** scaffolded with `relate extension init openlineage-to-lineage --lang ts` ([`extensions/openlineage-to-lineage/`](extensions/openlineage-to-lineage)), so `relate run` can import events into any store you own:
+
+```bash
+npm run extension:install                                   # relate extension check + install
+relate run openlineage-to-lineage data/samples/openlineage -d ./my-lineage.rl
+```
+```text
+openlineage-to-lineage: 3 RunEvent file(s) -> 4 input/output pairs; created 3 node(s), 7 relationship(s)
+```
+
+That output came from a seeded copy of the demo graph, never `data/forget-me-demo.rl`. Relate 1.6.0 starts an extension's executable directly, which works for the `.ts` file (shebang, Node 22.18+) on macOS/Linux but not on Windows. On Windows `npm run extension:install` installs a generated `.cmd` that is also the type-stripped JavaScript. Only `COMPLETE` events are read; column-level lineage facets are ignored.
+
 ### Optional: push to Neo4j Aura
 
 The store's `Entity.id` uniqueness constraint gives `relate push` a merge key, so the same graph can be mirrored to Aura for a team:
@@ -282,8 +322,8 @@ A lineage graph only knows what was modeled. `suspected_copies` can flag unmodel
 
 ## Disclosure
 
-- **Relate features used:** embedded Node API, WASM in the browser (transactions with rollback, PROFILE plans), the CLI, MCP server, single-file `.rl` store, uniqueness constraint, property indexes, full-text index with `SEARCH`, quantified path patterns, `EXISTS`/`COUNT` subqueries, `relate push --dry-run`.
-- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/sdk`) and [zod](https://zod.dev) for the agent guard, the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
+- **Relate features used:** embedded Node API, WASM in the browser (transactions with rollback, PROFILE plans), the CLI, MCP server, single-file `.rl` store, uniqueness constraint, property indexes, full-text index with `SEARCH`, vector index with `SEARCH … VECTOR INDEX`, quantified path patterns, `EXISTS`/`COUNT` subqueries, `relate push --dry-run`, `relate extension init/check/install` and `relate run` (OpenLineage importer).
+- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/sdk`) and [zod](https://zod.dev) for the agent guard, the [OpenLineage](https://openlineage.io) RunEvent format (spec only, no library) for the sample events, the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
 - **AI tools:** code and docs were written with help from an AI coding assistant (GitHub Copilot). The toy embedding is local code, not an AI model; the app calls no AI service.
 ## License
 

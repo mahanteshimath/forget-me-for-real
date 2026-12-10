@@ -1,0 +1,14 @@
+{
+  "eventType": "COMPLETE",
+  "eventTime": "2026-12-04T05:02:19.877Z",
+  "producer": "https://github.com/OpenLineage/OpenLineage/tree/1.24.0/integration/dbt",
+  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
+  "run": { "runId": "0193ab3e-5a90-7c04-b1d7-6f2e8a7c5003" },
+  "job": { "namespace": "dbt-finance", "name": "marts.cost_per_member" },
+  "inputs": [
+    { "namespace": "postgres://claims-db", "name": "billing.claims-43dbb5e5" }
+  ],
+  "outputs": [
+    { "namespace": "snowflake://warehouse", "name": "MARTS.cost-mart-43dbb5e5" }
+  ]
+}

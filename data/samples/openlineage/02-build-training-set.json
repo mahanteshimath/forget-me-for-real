@@ -1,0 +1,14 @@
+{
+  "eventType": "COMPLETE",
+  "eventTime": "2026-12-03T22:40:51.003Z",
+  "producer": "https://github.com/OpenLineage/OpenLineage/tree/1.24.0/integration/airflow",
+  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
+  "run": { "runId": "0193a7f0-11c5-7d22-8a61-5e0b9c2f4002" },
+  "job": { "namespace": "ml-platform", "name": "readmission_model.build_training_set" },
+  "inputs": [
+    { "namespace": "postgres://ehr-db", "name": "clinical.ehr-43dbb5e5" }
+  ],
+  "outputs": [
+    { "namespace": "s3://training-dataset", "name": "readmission/v7/readmit-train-43dbb5e5" }
+  ]
+}

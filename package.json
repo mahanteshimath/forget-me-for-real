@@ -11,6 +11,8 @@
     "benchmark": "node scripts/benchmark-lineage.mjs",
     "build-demo": "node scripts/build-lineage-demo.mjs",
     "mcp:guard": "node mcp/guard.mjs",
+    "import-openlineage": "node scripts/import-openlineage.mjs",
+    "extension:install": "node scripts/install-extension.mjs",
     "test": "node --test",
     "dev": "vite",
     "build": "vite build",
