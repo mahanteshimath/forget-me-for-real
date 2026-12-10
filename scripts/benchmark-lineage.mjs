@@ -24,17 +24,26 @@ function scratch() {
 const stillThere = (c, ids) => c.query("MATCH (n:Entity) WHERE n.id IN $ids RETURN count(n) AS n", { ids }).rows[0].n;
 
 const rows = [];
+// Planted unmodeled copies (synthetic, no lineage edge). `planted` is ground truth for scoring only.
+const plantedIds = graph.entities.filter((x) => x.planted).map((x) => x.id);
+const unmodeled = { recordOnly: 0, trace: 0, similarity: new Set(), falsePositives: [] };
 try {
   for (const s of subjects) {
     const { nodes } = getLineage(conn, s.id);
     const records = nodes.filter((x) => x.kind === "record");
     const copies = nodes.filter((x) => COPY_KINDS.has(x.kind));
     const systems = nodes.filter((x) => x.kind === "store" || x.kind === "consumer");
+    unmodeled.trace += nodes.filter((x) => plantedIds.includes(x.id)).length;
+    for (const r of run(conn, "suspected_copies", { subject: s.id }).rows) {
+      if (plantedIds.includes(r.id)) unmodeled.similarity.add(r.id);
+      else unmodeled.falsePositives.push(`${s.title}: ${r.title}`);
+    }
 
     // Baseline: delete the subject's records only, then ask the graph what is left.
     const naive = scratch();
     naive.query("MATCH (:Subject {id: $subject})-[:HAS_RECORD]->(r) DETACH DELETE r", { subject: s.id });
     const naiveLeft = stillThere(naive, copies.map((x) => x.id));
+    unmodeled.recordOnly += plantedIds.length - stillThere(naive, plantedIds);
     const [naiveVerify] = run(naive, "verify", { subject: s.id }).rows;
 
     // Forget Me: apply the graph plan, then re-trace.
@@ -65,13 +74,18 @@ try {
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
+// Thresholds: every planted copy must be found, with at most one false positive across all subjects.
+const found = unmodeled.similarity.size, fps = unmodeled.falsePositives.length;
+assert.equal(found, plantedIds.length, `suspected_copies recall ${found}/${plantedIds.length}`);
+assert(fps <= 1, `suspected_copies false positives ${fps} > 1: ${unmodeled.falsePositives.join("; ")}`);
 
 // Median of 30 warm runs per query on the featured subject, timed by Relate itself (consume().elapsedMs).
 const featured = subjects.find((s) => s.featured);
 const PARAMS = {
   trace: { subject: featured.id }, blast_radius: { node: "vector-index" }, shared_chunks: { subject: featured.id },
   retention_blocks: { subject: featured.id }, deletion_order: { subject: featured.id }, blind_spots: { subject: featured.id },
-  holders: { store: "vector-index" }, search: { text: "diabetes" }, verify: { subject: featured.id }, subjects: {},
+  holders: { store: "vector-index" }, search: { text: "diabetes" }, verify: { subject: featured.id },
+  suspected_copies: { subject: featured.id }, subjects: {},
 };
 const median = (xs) => xs.toSorted((a, b) => a - b)[xs.length >> 1];
 const timings = Object.entries(PARAMS).map(([name, params]) => {
@@ -107,6 +121,23 @@ so these numbers measure the method on this model, not any real hospital.
 | Retention blocks found (restrict, don't erase) | 0 | ${sum("retention")} |
 | Blind-spot readers flagged (read a store, no lineage) | 0 | ${sum("blind")} |
 
+## Unmodeled copies (no lineage edge)
+
+${plantedIds.length} synthetic orphan objects were planted for the featured subject (a notebook CSV, an analytics extract, a cached chatbot
+transcript, a CRM note, a support ticket) in 3 stores. They mention the person but nothing links them to the person.
+\`suspected_copies.cypher\` fuses full-text search on the subject's identifiers with a toy local embedding, then keeps
+matches that name the last name plus one more identifier and that no lineage path reaches. It runs for all ${subjects.length} subjects.
+
+| Method | Unmodeled copies found |
+| --- | ---: |
+| Record-only delete | ${unmodeled.recordOnly} / ${plantedIds.length} |
+| Lineage trace | ${unmodeled.trace} / ${plantedIds.length} |
+| Similarity search (\`suspected_copies\`) | ${found} / ${plantedIds.length} |
+| False positives (other subjects' data flagged, all ${subjects.length} subjects) | ${fps} |
+
+The benchmark fails if recall drops below ${plantedIds.length}/${plantedIds.length} or false positives exceed 1. The orphans are planted, so this
+shows the query works on this model; real recall depends on how stray copies are worded.
+
 ## Per subject
 
 | Subject | Records | Derived copies | Systems | Record-only finds | Copies orphaned by record-only | Graph finds | Shared | Retention | Blind spots | After plan: erasable / restricted paths |
@@ -124,8 +155,10 @@ they are not a scaling claim. The browser runs the same files in Relate WASM and
 
 ## Limits
 
-The graph only knows what is modeled. It cannot discover unmodeled copies, third-party backups, or whether trained model
-weights need remediation. A "0 erasable paths" result means the modeled plan is complete, not that data is gone.
+The graph trace only knows what is modeled. \`suspected_copies\` adds a content search for copies with no lineage, but it only
+sees stores loaded into this graph, uses a toy embedding (character trigrams, not meaning) and a hand-set threshold.
+Neither can see third-party backups or decide whether trained model weights need remediation.
+A "0 erasable paths" result means the modeled plan is complete, not that data is gone.
 `;
 mkdirSync("docs", { recursive: true });
 writeFileSync("docs/results.md", md);

@@ -10,9 +10,9 @@ const STAGES = [
   ["store", "Storage systems", "STORED_IN"],
   ["consumer", "Services that read them", "CONSUMED_BY · READ_BY"],
 ];
-const PHASES = { 1: "Stop the readers", 2: "Purge copies, deepest first", 3: "Erase or restrict sources", 4: "Verify each store" };
+const PHASES = { 1: "Stop the readers", 2: "Purge copies, deepest first", 3: "Erase or restrict sources", 4: "Verify each store", 5: "Investigate suspected copies (no lineage)" };
 const STATUSES = ["proposed", "acknowledged", "verified"];
-const QUERY_NAMES = ["trace", "shared_chunks", "retention_blocks", "deletion_order", "blind_spots", "blast_radius", "holders", "search", "simulate_erasure", "verify"];
+const QUERY_NAMES = ["trace", "shared_chunks", "retention_blocks", "deletion_order", "blind_spots", "suspected_copies", "blast_radius", "holders", "search", "simulate_erasure", "verify"];
 const stageOf = (kind) => (kind === "embedding" ? "derived" : kind);
 // What "delete the patient record" reaches without lineage: the subject and its directly linked records.
 const recordOnly = (node) => node.kind === "subject" || node.kind === "record";
@@ -36,7 +36,7 @@ function planRows(order, why, statuses) {
     system: row.system,
     actionCode: row.actionCode,
     action: row.action,
-    why: (why[row.id] ?? []).join(" → "),
+    why: row.why ?? (why[row.id] ?? []).join(" → "),
     status: statuses[row.id] ?? "proposed",
   }));
 }
@@ -156,7 +156,7 @@ function Search({ relate, onPick }) {
 }
 
 function Findings({ findings }) {
-  const { shared, retention, blind } = findings;
+  const { shared, retention, blind, suspect } = findings;
   return (
     <section className="findings" aria-labelledby="findings-title">
       <div className="panel-heading">
@@ -190,13 +190,27 @@ function Findings({ findings }) {
             {blind.rows.map((r) => <li key={`${r.id}:${r.store}`}><b>{r.consumer}</b><small>reads {r.store} · {r.objects} of this patient's objects inside</small></li>)}
           </ul>
         </article>
+        <article className="finding finding-suspect">
+          <h3>Suspected copies (no lineage) <small className="num">{suspect.rows.length}</small></h3>
+          <p>Objects that mention this patient but no lineage path reaches. Found by full-text search plus a <b>toy local embedding</b>; they are suspicions to investigate, not proof.</p>
+          <ul>
+            {suspect.rows.map((r) => (
+              <li key={r.id}><b>{r.title}</b><small>in {r.stores.join(", ")} · text score <span className="num">{r.textScore}</span> · similarity <span className="num">{r.vectorScore}</span></small><small>Why suspected: {r.reason}</small></li>
+            ))}
+          </ul>
+          {!suspect.rows.length && <p className="muted">None found by content search. That does not prove there are none.</p>}
+        </article>
       </div>
     </section>
   );
 }
 
-function Plan({ relate, subject, graph, order, statuses, setStatuses, simulation, onSimulate, onReset }) {
-  const rows = planRows(order.rows, graph.why, statuses);
+function Plan({ relate, subject, graph, order, suspect, statuses, setStatuses, simulation, onSimulate, onReset }) {
+  const investigate = suspect.rows.map((r) => ({
+    phase: 5, id: r.id, title: r.title, kind: "derived", system: r.stores.join(", "),
+    actionCode: "investigate", action: "Investigate and link or purge", why: r.reason,
+  }));
+  const rows = planRows([...order.rows, ...investigate], graph.why, statuses);
   const exportJson = () => download("forget-me-deletion-plan.json", "application/json", JSON.stringify({
     title: "Forget Me For Real: dry-run erasure plan",
     generatedAt: new Date().toISOString(),
@@ -302,6 +316,7 @@ export default function App() {
         shared: relate.run("shared_chunks", { subject: id }),
         retention: relate.run("retention_blocks", { subject: id }),
         blind: relate.run("blind_spots", { subject: id }),
+        suspect: relate.run("suspected_copies", { subject: id }),
         order: relate.run("deletion_order", { subject: id }),
       });
       setError("");
@@ -447,7 +462,7 @@ export default function App() {
         {findings && <Findings findings={findings} />}
         <div ref={planRef} className="plan-anchor">
           {findings && graph && subject && (
-            <Plan relate={relate} subject={subject} graph={graph} order={findings.order} statuses={statuses} setStatuses={setStatuses}
+            <Plan relate={relate} subject={subject} graph={graph} order={findings.order} suspect={findings.suspect} statuses={statuses} setStatuses={setStatuses}
               simulation={simulation} onSimulate={simulate} onReset={reset} />
           )}
         </div>

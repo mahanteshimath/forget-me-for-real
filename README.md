@@ -53,7 +53,17 @@ graph LR
   T -- READ_BY --> C
 ```
 
-217 nodes and 515 relationships: 12 subjects, 72 records, 110 derived copies (one shared chunk mixes two patients' notes), 16 stores (10 internal systems, 6 third-party payers), 6 consumers (2 with no lineage), and 2 retention rules.
+222 nodes and 520 relationships: 12 subjects, 72 records, 110 derived copies (one shared chunk mixes two patients' notes), 16 stores (10 internal systems, 6 third-party payers), 6 consumers (2 with no lineage), 2 retention rules, and 5 planted "orphan" copies that mention the featured patient but have no lineage edge (see [Suspected copies](#suspected-copies-no-lineage)).
+
+### Suspected copies (no lineage)
+
+A lineage trace only finds copies someone modeled. `suspected_copies.cypher` looks for the rest by content: it searches
+the full-text index for the subject's identifiers (name, birth date, town, active conditions), fuses that with Relate's
+vector index over a **toy local embedding** (hashed character trigrams, 256 dims, built in JS with no model and no network;
+it measures shared spelling, not meaning), drops anything a `HAS_RECORD|DERIVED_INTO` path already reaches, and keeps
+matches that name the last name plus one more identifier. Each hit comes with its store, scores, matched terms and a reason,
+and lands in the plan as *Investigate and link or purge* (proposed). The 5 orphans are synthetic plants; the benchmark
+scores recall and false positives across every subject (see [docs/results.md](docs/results.md)).
 
 **The queries** live in [`cypher/`](cypher), one file per question, shared by the browser, the CLI, the benchmark and agents:
 
@@ -65,6 +75,7 @@ graph LR
 | `retention_blocks` | records a law says to keep | `GOVERNED_BY` + `date()` |
 | `deletion_order` | safe sequence: readers, copies, sources, stores | QPP, `max(length(p))` |
 | `blind_spots` | readers of a store with no lineage edge | `NOT EXISTS {}` subquery |
+| `suspected_copies` | objects that mention the subject but no lineage path reaches | `SEARCH … FULLTEXT INDEX` + `SEARCH … VECTOR INDEX` fused in `CALL () { … UNION ALL … }`, `NOT EXISTS {}` |
 | `holders` | reverse lookup: which subjects a store still holds | `->*` |
 | `search` | full-text search over every record and copy | `SEARCH … FULLTEXT INDEX` (BM25) |
 | `simulate_erasure` | apply the plan (writes; disposable copies only) | multi-statement, `DETACH DELETE` |
@@ -231,7 +242,7 @@ Query medians on a 217-node / 515-relationship store, embedded Relate in Node on
 
 ## Limitations
 
-A lineage graph only knows what was modeled. It cannot discover unmodeled copies, third-party backups, logs, or whether trained model weights need remediation (training rows are marked *review*). "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
+A lineage graph only knows what was modeled. `suspected_copies` can flag unmodeled copies by content, but only in stores loaded into the graph, with a toy embedding and a hand-set threshold tuned on planted, synthetic orphans; it cannot see third-party backups or logs, or decide whether trained model weights need remediation (training rows are marked *review*). "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
 
 ## Disclosure
 

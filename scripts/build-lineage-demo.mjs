@@ -10,7 +10,8 @@ const seeded = syntheaLineage();
 assert.equal(new Set(seeded.entities.map((n) => n.id)).size, seeded.entities.length, "entity ids should be unique");
 const conn = buildLineageDemo();
 const subjects = getSubjects(conn);
-assert.equal(subjects.length, 12, "the store should contain 12 Synthea subjects");
+const expected = seeded.entities.filter((n) => n.kind === "subject").length;
+assert.equal(subjects.length, expected, `the store should contain ${expected} Synthea subjects`);
 const featured = subjects.find((s) => s.featured);
 assert(featured, "one subject should be featured");
 
@@ -30,8 +31,12 @@ assert(shared.length > 0 && shared.every((r) => r.otherId !== featured.id), "the
 assert(run(conn, "blind_spots", { subject: featured.id }).rows.length > 0, "blind spots should be reported");
 const blast = run(conn, "blast_radius", { node: "vector-index" }).rows.map((r) => r.id);
 assert(blast.includes("clinical-copilot"), "a store's blast radius should include the services that read it");
-assert(run(conn, "holders", { store: "vector-index" }).rows.length === 12, "the vector index should hold all 12 subjects");
+assert(run(conn, "holders", { store: "vector-index" }).rows.length === expected, "the vector index should hold every subject");
 assert(run(conn, "search", { text: "embedding" }).rows.length > 0, "full-text search should find matches");
+const planted = seeded.entities.filter((n) => n.planted).map((n) => n.id).toSorted();
+const suspected = run(conn, "suspected_copies", { subject: featured.id }).rows;
+assert.deepEqual(suspected.map((r) => r.id).toSorted(), planted, "suspected_copies should find exactly the planted unmodeled copies");
+assert(suspected.every((r) => r.storeIds.length && r.reason), "each suspected copy should name its store and a reason");
 const order = run(conn, "deletion_order", { subject: featured.id }).rows;
 assert.deepEqual(order.map((r) => r.phase), order.map((r) => r.phase).toSorted(), "deletion order should be sorted by phase");
 

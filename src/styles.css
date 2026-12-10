@@ -189,6 +189,7 @@ a { color: inherit; }
 .tag-review, .tag-restrict, .tag-redact { color: var(--accent-ink); }
 .tag-verify { color: var(--k-consumer); }
 .tag-purge { color: var(--k-store); }
+.tag-investigate { color: #8a5a00; }
 .boundary-note { margin: 18px 0 0; padding: 12px 14px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: #f7ece3; color: #6b4a33; font-size: 0.78rem; line-height: 1.55; }
 
 .forget-footer { max-width: 1320px; margin: auto; padding: 8px 28px 40px; color: var(--muted); font-size: 0.75rem; line-height: 1.6; }
@@ -243,11 +244,12 @@ a { color: inherit; }
 .lineage-edge.is-missed { opacity: 0.18; }
 
 /* Findings */
-.finding-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.finding-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .finding { padding: 16px; border: 1px solid var(--line); border-top: 3px solid var(--k); border-radius: 12px; background: #fff; font-size: 0.78rem; line-height: 1.5; }
 .finding-shared { --k: #c0392b; }
 .finding-rule { --k: var(--k-record); }
 .finding-blind { --k: var(--k-consumer); }
+.finding-suspect { --k: #8a5a00; }
 .finding h3 { display: flex; justify-content: space-between; margin: 0 0 6px; font-family: var(--serif); font-size: 1rem; font-weight: 600; }
 .finding h3 small { color: var(--k); font-family: var(--mono); }
 .finding p { margin: 0 0 10px; color: var(--ink-2); }
