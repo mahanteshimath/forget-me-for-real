@@ -76,6 +76,7 @@ The erasure plan ([`cypher/deletion_order.cypher`](cypher/deletion_order.cypher)
 | Node (build, self-check, benchmark) | `@relate/relate` embedded | read-only, except `build-demo`, which writes it |
 | CLI and MCP | `relate query` / `relate serve --mcp stdio` | `--read-only` |
 
+Writes that must not touch the store (the self-check's simulated erasure, the benchmark's per-subject simulations, the OpenLineage import, tests) go to `Database.open(":memory:")` copies seeded from it. The benchmark's Scaling section keeps on-disk `.rl` files so its timings reflect file mode. Directory mode is unused: one versioned, committable file is the point.
 **Why this mode.** A lineage graph for one request is small, private, and worth versioning next to the code. A single file means no server: judges clone and run it, the browser runs the same Cypher as an agent, and the evidence ships with the repo. The live site has no backend and serves the store's snapshot as a static file plus the WASM engine.
 
 **What the graph models.**

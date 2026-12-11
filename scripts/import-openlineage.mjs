@@ -1,8 +1,7 @@
-// Imports OpenLineage RunEvents into a TEMP copy of the demo graph and shows what the subject's trace gained.
+// Imports OpenLineage RunEvents into an in-memory copy of the demo graph and shows what the subject's trace gained.
 // Usage: node scripts/import-openlineage.mjs [dir-or-file ...] [--subject subject-43dbb5e5]
-// The committed store is only read (exported); every write goes to a seeded temp store that is removed afterwards.
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+// The committed store is only read (exported); every write goes to a seeded in-memory store.
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "@relate/relate";
 import { seed } from "../lib/shared.js";
@@ -18,8 +17,7 @@ const files = (args.length ? args : ["data/samples/openlineage"]).flatMap((p) =>
 const events = files.map((f) => JSON.parse(readFileSync(f, "utf8")));
 const rows = rowsFromEvents(events);
 
-const dir = mkdtempSync(join(tmpdir(), "forget-me-openlineage-"));
-const db = Database.open(join(dir, "import.rl"));
+const db = Database.open(":memory:");
 const conn = db.connect();
 try {
   seed((q, p) => conn.query(q, p), exportGraph(connectLineage()));
@@ -37,5 +35,4 @@ try {
 } finally {
   conn.close?.();
   db.close?.();
-  rmSync(dir, { recursive: true, force: true });
 }

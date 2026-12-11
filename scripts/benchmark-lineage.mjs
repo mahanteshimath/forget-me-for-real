@@ -1,5 +1,5 @@
 // Record-only deletion vs graph trace, for every subject in the committed store. Writes docs/results.md.
-// Reads data/forget-me-demo.rl read-only; simulations run on throwaway seeded copies in the temp folder.
+// Reads data/forget-me-demo.rl read-only; simulations run on throwaway in-memory seeded copies.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
@@ -12,12 +12,10 @@ const COPY_KINDS = new Set(["derived", "embedding"]);
 const conn = connectLineage();
 const graph = exportGraph(conn);
 const subjects = getSubjects(conn);
-const dir = mkdtempSync(join(tmpdir(), "forget-me-bench-"));
 
-// Fresh writable copy of the committed graph; an open store locks its file on Windows, so we seed instead of copying.
-let n = 0;
+// Fresh writable in-memory copy of the committed graph.
 function scratch() {
-  const c = Database.open(join(dir, `s${n++}.rl`)).connect();
+  const c = Database.open(":memory:").connect();
   seed((q, p) => c.query(q, p), graph);
   return c;
 }
@@ -27,7 +25,7 @@ const rows = [];
 // Planted unmodeled copies (synthetic, no lineage edge). `planted` is ground truth for scoring only.
 const plantedIds = graph.entities.filter((x) => x.planted).map((x) => x.id);
 const unmodeled = { recordOnly: 0, trace: 0, similarity: new Set(), falsePositives: [] };
-try {
+{
   for (const s of subjects) {
     const { nodes } = getLineage(conn, s.id);
     const records = nodes.filter((x) => x.kind === "record");
@@ -71,8 +69,6 @@ try {
       restricted: verify.restrictedPaths,
     });
   }
-} finally {
-  rmSync(dir, { recursive: true, force: true });
 }
 // Thresholds: every planted copy must be found, with at most one false positive across all subjects.
 const found = unmodeled.similarity.size, fps = unmodeled.falsePositives.length;

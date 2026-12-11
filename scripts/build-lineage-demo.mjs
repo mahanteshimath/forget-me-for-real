@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Database } from "@relate/relate";
 import { seed } from "../lib/shared.js";
 import { buildLineageDemo, getLineage, getSubjects, run, syntheaLineage } from "../lib/lineage.js";
@@ -41,9 +38,8 @@ const order = run(conn, "deletion_order", { subject: featured.id }).rows;
 assert.deepEqual(order.map((r) => r.phase), order.map((r) => r.phase).toSorted(), "deletion order should be sorted by phase");
 
 // Simulate the erasure on a throwaway copy, never on the committed store.
-const dir = mkdtempSync(join(tmpdir(), "forget-me-"));
-try {
-  const copy = Database.open(join(dir, "copy.rl")).connect();
+{
+  const copy = Database.open(":memory:").connect();
   seed((q, p) => copy.query(q, p), seeded);
   run(copy, "simulate_erasure", { subject: featured.id });
   const [after] = run(copy, "verify", { subject: featured.id }).rows;
@@ -52,7 +48,5 @@ try {
   const others = run(copy, "shared_chunks", { subject: shared[0].otherId }).rows;
   assert(others.length === 0, "the other subject keeps the shared chunk, now without our note");
   assert(run(copy, "trace", { subject: shared[0].otherId }).rows.some((r) => r.pathNodes.at(-1).id === shared[0].id), "the other subject's chunk should survive");
-} finally {
-  rmSync(dir, { recursive: true, force: true });
 }
 console.log(`Lineage self-check passed: ${subjects.length} Synthea subjects, ${nodes} traced nodes, featured ${featured.title}.`);

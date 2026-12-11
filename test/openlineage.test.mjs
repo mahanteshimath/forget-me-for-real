@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Database } from "@relate/relate";
@@ -18,8 +17,7 @@ test("the Relate extension carries the same write statement as cypher/import_ope
 
 test("sample RunEvents extend the featured subject's plan on a temp store", () => {
   const rows = rowsFromEvents(readdirSync(SAMPLES).map((f) => JSON.parse(readFileSync(join(SAMPLES, f), "utf8"))));
-  const dir = mkdtempSync(join(tmpdir(), "forget-me-ol-test-"));
-  const db = Database.open(join(dir, "t.rl"));
+  const db = Database.open(":memory:");
   const conn = db.connect();
   try {
     seed((q, p) => conn.query(q, p), exportGraph(connectLineage()));
@@ -30,6 +28,5 @@ test("sample RunEvents extend the featured subject's plan on a temp store", () =
   } finally {
     conn.close?.();
     db.close?.();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
