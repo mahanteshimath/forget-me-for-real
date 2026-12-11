@@ -83,16 +83,16 @@ are built in memory by `cypher/real_lineage_trace.cypher` and the existing plan 
 
 | Query (cypher/*.cypher) | Rows | Median ms |
 | --- | ---: | ---: |
-| trace | 53 | 4.02 |
-| blast_radius | 2 | 0.04 |
-| shared_chunks | 1 | 0.18 |
-| retention_blocks | 5 | 0.18 |
-| deletion_order | 33 | 1.28 |
-| blind_spots | 3 | 0.16 |
-| holders | 12 | 0.52 |
-| search | 4 | 0.09 |
-| verify | 1 | 0.40 |
-| suspected_copies | 5 | 1.06 |
+| trace | 53 | 3.23 |
+| blast_radius | 2 | 0.11 |
+| shared_chunks | 1 | 0.32 |
+| retention_blocks | 5 | 0.20 |
+| deletion_order | 33 | 1.77 |
+| blind_spots | 3 | 0.31 |
+| holders | 12 | 1.04 |
+| search | 4 | 0.24 |
+| verify | 1 | 0.53 |
+| suspected_copies | 5 | 1.91 |
 | subjects | 12 | 0.05 |
 
 Timings are for a 225-node / 523-relationship store on one laptop. They show the queries are interactive at this size;
@@ -100,20 +100,47 @@ they are not a scaling claim. The browser runs the same files in Relate WASM and
 
 ## Scaling (same model, more Synthea subjects)
 
-Each row rebuilds the graph from the public Synthea sample with `syntheaLineage(zip, n)` (`SUBJECTS=n` for `npm run build-demo`)
-and seeds a temp store. The sample has 100 patients that pass the demo's filter (alive, 3+ encounters, medications), so
-100 is the largest size measured; 1,000 subjects would need a bigger Synthea run, which was not done. Timings are
-medians over every subject in that graph (one run each after a warm-up), embedded Relate in Node on the same machine.
-The planted orphans always belong to that graph's featured subject.
+Each row rebuilds the graph from Synthea data with `syntheaLineage(zip, n)` (`SUBJECTS=n` for `npm run build-demo`)
+and seeds a temp store. Rows up to 100 come from the public Synthea sample (112 patients, 100 of them pass the demo's
+filter: alive, 3+ encounters, medications). The 949-subject row comes from a run of the public Synthea generator (v4.0.0, Java 17, seed 42, reference date 20261201,
+`node scripts/fetch-data.mjs --generate 1000`): 1,129 patients generated (1,000 living plus those who died), 949 pass the filter.
+Timings are medians over every subject in that graph (one run each after a warm-up), embedded Relate in Node on the same machine.
+The planted orphans always belong to that graph's featured subject, so "false positives" here counts any other subject flagged on any object.
 
 | Subjects | Nodes | Relationships | Record-only finds | Graph finds | Planted orphans found | False positives | trace ms | deletion_order ms | suspected_copies ms | verify ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 2.54 | 1.67 | 1.55 | 0.69 |
-| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 2.58 | 1.61 | 2.23 | 0.70 |
-| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 2.67 | 1.83 | 2.31 | 0.71 |
+| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 3.02 | 2.26 | 1.99 | 0.83 |
+| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 3.24 | 2.08 | 2.69 | 0.86 |
+| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 3.47 | 2.46 | 3.24 | 1.00 |
+| 949 | 14138 | 37920 | 4651 / 14446 (32%) | 14446 / 14446 | 5 / 5 | 17 | 3.32 | 2.22 | 3.53 | 0.89 |
 
-These are the only sizes measured. They show per-request queries stay interactive as the graph grows 7x; they say nothing about
+These are the only sizes measured. They show per-request queries stay interactive as the graph grows 63x; they say nothing about
 millions of subjects or about stores other than Relate's single-file mode.
+
+## Suspected copies at scale (precision on a population we did not write)
+
+The five stray-copy texts are templates written for this demo (*planted*), so recall below measures the query on those templates. What is real
+is the population they are matched against: 949 Synthea subjects (v4.0.0, seed 42; 1,129 patients generated, 949 pass the demo's filter) with their real
+names, towns, birth dates and conditions, so name collisions are not hand-picked. Here the same five orphans are planted for **every** subject
+(4,745 planted objects) and each subject's `suspected_copies` is run. Another subject's orphan in the result is a false positive.
+
+| Measure | Result |
+| --- | ---: |
+| Subjects / planted orphans (18,878-node graph) | 949 / 4,745 |
+| Planted recall (a subject's own orphans found) | 4,572 / 4,745 (96.4%) |
+| False positives (another subject's orphan flagged) | 297 |
+| Precision | 93.9% |
+| Subjects with at least one false positive | 124 of 949 (13.1%) |
+| Subjects who share a last name with another subject | 772; 123 of them (15.9%) had a false positive |
+| Pairs of subjects with the same first and last name | 0 |
+| False positives by cause | same last name + a shared condition: 245; same last name + same town: 52 |
+| Own orphans not returned, by template | chat-transcript: 108; crm-note: 14; support-ticket: 43; notebook-csv: 8 |
+| `suspected_copies` per subject | median 4.2 ms, max 156 ms |
+
+The gate (last name plus one other identifier) lets a shared surname through when the two people also share a town, a birth date or a condition from their top three; the split is in the table.
+They are suspicions to investigate, never proof. An untested way to tighten it: also require the first name or the birth date. The committed 12-subject store and its thresholds were not changed.
+Not a claim about other populations or real stray-copy wording.
+<!-- stats:{"subjects":949,"planted":4745,"tp":4572,"fp":297,"withFp":124,"cause":{"same last name + same town":52,"same last name + a shared condition":245},"missedBy":{"chat-transcript":108,"crm-note":14,"support-ticket":43,"notebook-csv":8},"sharingLast":772,"sharingLastWithFp":123,"fullNameCollisions":0,"medianMs":4.2,"maxMs":156,"nodes":18878,"patients":1129} -->
 
 ## Limits
 

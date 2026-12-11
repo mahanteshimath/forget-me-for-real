@@ -46,7 +46,7 @@ relate, cypher, neo4j, webassembly, graph-database, embedded-database, mcp, mode
 - **Suspected copies (no lineage).** A new `suspected_copies.cypher` fuses Relate's full-text index with a vector index over a toy local embedding to flag objects that mention a patient but that no lineage path reaches. On 5 planted synthetic orphans the benchmark compares record-only, lineage trace and similarity search (numbers under Results) and fails if recall or false positives regress.
 - **Erasure guard for AI agents.** `npm run mcp:guard` starts a small MCP server with `can_store`, `erasure_plan` and `who_holds`, each backed by a named Cypher file on the read-only store. An agent asking to put a patient's note into the RAG index gets `deny` while that patient's erasure request is pending.
 - **From real metadata.** An OpenLineage importer (script and a Relate extension, `relate run openlineage-to-lineage`) turns RunEvents from Spark, Airflow or dbt into `DERIVED_INTO`/`STORED_IN` edges on a temp copy.
-- **Scale check.** The benchmark rebuilds the graph at 12, 50 and 100 Synthea subjects and reports coverage and query medians at each size.
+- **Scale check.** The benchmark rebuilds the graph at 12, 50 and 100 Synthea subjects and reports coverage and query medians at each size, plus one larger population from a generated Synthea run (see Results).
 - **Judge experience.** A 60-second guided tour (keyboard accessible, skippable), shareable deep links (`?subject=&view=&focus=&tour=1`), Open in Codespaces, and CI on Ubuntu and Windows that runs the self-check, the benchmark thresholds, the tests and the build.
 
 ---
@@ -119,9 +119,9 @@ Measured on the committed store across 12 patients (`npm run benchmark`, [result
 | Blind-spot readers flagged (read a store, no lineage) | 0 | 36 |
 | Third-party recipients to notify under GDPR Art. 19 (with a proof path) | 0 | 12 |
 
-Unmodeled copies (5 planted, no lineage edge): record-only 0/5, lineage trace 0/5, similarity search (`suspected_copies`) 5/5, 0 false positives across all 12 subjects.
+Unmodeled copies (5 planted, no lineage edge): record-only 0/5, lineage trace 0/5, similarity search (`suspected_copies`) 5/5, 0 false positives across all 12 subjects. At scale (949 generated Synthea subjects, 4,745 planted orphans): planted recall 96.4%, 297 false positives from shared surnames (precision 93.9%), 124 subjects (13.1%) with at least one.
 
-Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 4.0 ms, `deletion_order` 1.3 ms, `suspected_copies` 1.1 ms, `verify` 0.4 ms, `search` 0.1 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
+Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 3.2 ms, `deletion_order` 1.8 ms, `suspected_copies` 1.9 ms, `verify` 0.5 ms, `search` 0.2 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
 <!-- benchmark:end -->
 
 The most important row is the third. After a record-only delete, re-running the trace finds **nothing**, because the orphaned copies no longer connect to the patient. The naive check passes while 110 copies remain. The graph plan removes copies before their sources, so verification means something.
@@ -165,7 +165,7 @@ The edges are the projects' own. What we add, and label as modeled, is which cus
 ## Limits (read this before trusting a result)
 
 - The graph only knows what is modeled. `suspected_copies` can flag copies with no lineage by content, but only in stores loaded into the graph. It uses a toy local embedding (character trigrams: spelling, not meaning) and a hand-set threshold tuned on 5 planted, synthetic orphans, so its 5/5 shows the query works on this model, not real-world recall. It cannot see third-party backups, logs, or caches.
-- Scaling was measured at 12, 50 and 100 subjects, the most the public Synthea sample yields after the demo's filter. Nothing larger was measured.
+- Scaling was measured at 12, 50 and 100 subjects (the most the public Synthea sample yields after the demo's filter) and at one larger population from a generated Synthea run (seed 42). Nothing beyond that. At the larger size `suspected_copies` also flagged other people's planted orphans because of shared surnames; the numbers are under Results.
 - It cannot tell whether trained model weights need remediation. It can only point at the training set.
 - "0 erasable paths" means the **modeled plan** is complete, not that data is gone. Nothing in this demo deletes anything. The simulation is rolled back.
 - Retention periods are illustrative and aren't legal advice. The Art. 12(3) due date and the Art. 19 recipient list only reflect the modeled lineage (one payer per patient); they do not decide whether a duty or an exemption applies, and the notices are drafts that nothing sends.

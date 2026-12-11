@@ -3,13 +3,13 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Database } from "@relate/relate";
 import { foldPaths, seed } from "../lib/shared.js";
 import { groupRecipients } from "../lib/legal.js";
 import { jaffleGraph } from "../lib/dbt.js";
 import { marquezGraph } from "../lib/openlineage.js";
-import { SYNTHEA_ZIP, connectLineage, exportGraph, getLineage, getSubjects, run, syntheaLineage } from "../lib/lineage.js";
+import { SYNTHEA_ZIP, connectLineage, exportGraph, getLineage, getSubjects, patientCount, run, syntheaLineage } from "../lib/lineage.js";
 
 const COPY_KINDS = new Set(["derived", "embedding"]);
 const conn = connectLineage();
@@ -149,16 +149,22 @@ function realMetadata(graph) {
 }
 const real = { jaffle: realMetadata(jaffleGraph()), marquez: realMetadata(marquezGraph()) };
 
-// Scaling: rebuild the graph from the Synthea sample at bigger sizes, each on its own temp store.
-// Needs the raw sample (`npm run fetch-data`); without it the previous Scaling section is kept as is.
+// Scaling: rebuild the graph from Synthea data at bigger sizes, each on its own temp store.
+// Rows 12-100 need the public sample (`npm run fetch-data`); the 1,000-patient row needs a generated run
+// (`node scripts/fetch-data.mjs --generate 1000`, Java 17). Without a source, its previous section or row is kept as is.
 const SCALE_QUERIES = ["trace", "deletion_order", "suspected_copies", "verify"];
-let scaling = existsSync("docs/results.md") ? readFileSync("docs/results.md", "utf8").match(/## Scaling[\s\S]*?(?=\n## )/)?.[0] : undefined;
+const BIG_ZIP = resolve("data/raw/synthea_1000_csv.zip");
+const previous = existsSync("docs/results.md") ? readFileSync("docs/results.md", "utf8") : "";
+const keptSection = (heading) => previous.match(new RegExp(`## ${heading}[\\s\\S]*?(?=\\n## )`))?.[0];
+let scaling = keptSection("Scaling");
+let precision = keptSection("Suspected copies at scale");
 if (existsSync(SYNTHEA_ZIP)) {
   const scaleDir = mkdtempSync(join(tmpdir(), "forget-me-scale-"));
   const out = [];
+  const sizes = [[SYNTHEA_ZIP, 12], [SYNTHEA_ZIP, 50], [SYNTHEA_ZIP, 100], ...(existsSync(BIG_ZIP) ? [[BIG_ZIP, 1000]] : [])];
   try {
-    for (const n of [12, 50, 100]) {
-      const data = syntheaLineage(SYNTHEA_ZIP, n);
+    for (const [zip, n] of sizes) {
+      const data = syntheaLineage(zip, n);
       const c = Database.open(join(scaleDir, `s${n}.rl`)).connect();
       seed((q, p) => c.query(q, p), data);
       const subs = getSubjects(c);
@@ -175,31 +181,117 @@ if (existsSync(SYNTHEA_ZIP)) {
         copies += nodes.filter((x) => COPY_KINDS.has(x.kind)).length;
         for (const q of SCALE_QUERIES.slice(1)) {
           const r = run(c, q, { subject: s.id });
-          if (q === "suspected_copies") for (const { id } of r.rows) planted.has(id) ? found.add(id) : fp++;
+          // A hit counts as found only for the subject it was planted for; on anyone else it is a false positive.
+          if (q === "suspected_copies") for (const { id } of r.rows) planted.has(id) && s.featured ? found.add(id) : fp++;
           ms[q].push(r.consume().elapsedMs);
         }
       }
       const counts = c.query("MATCH (n:Entity) WITH count(n) AS nodes MATCH ()-[r]->() RETURN nodes, count(r) AS rels").rows[0];
-      out.push({ n: subs.length, ...counts, records, copies, found: found.size, planted: planted.size, fp, ms });
+      out.push({ n: subs.length, ...counts, records, copies, found: found.size, planted: planted.size, fp, ms, zip });
     }
   } finally {
     rmSync(scaleDir, { recursive: true, force: true });
   }
   const med = (xs) => median(xs).toFixed(2);
+  const rowText = (r) => `| ${r.n} | ${r.nodes} | ${r.rels} | ${r.records} / ${r.records + r.copies} (${pct(r.records, r.records + r.copies)}) | ${r.records + r.copies} / ${r.records + r.copies} | ${r.found} / ${r.planted} | ${r.fp} | ${med(r.ms.trace)} | ${med(r.ms.deletion_order)} | ${med(r.ms.suspected_copies)} | ${med(r.ms.verify)} |`;
+  const generated = out.find((r) => r.zip === BIG_ZIP);
+  // Without the generated data, keep the previous large row instead of silently dropping it.
+  const keptRows = generated ? [] : (scaling?.match(/^\| (\d+) \|.*$/gm) ?? []).filter((l) => Number(l.split("|")[1]) > 100);
+  const publicRows = out.filter((r) => r.zip === SYNTHEA_ZIP);
   scaling = `## Scaling (same model, more Synthea subjects)
 
-Each row rebuilds the graph from the public Synthea sample with \`syntheaLineage(zip, n)\` (\`SUBJECTS=n\` for \`npm run build-demo\`)
-and seeds a temp store. The sample has ${out.at(-1).n} patients that pass the demo's filter (alive, 3+ encounters, medications), so
-${out.at(-1).n} is the largest size measured; 1,000 subjects would need a bigger Synthea run, which was not done. Timings are
-medians over every subject in that graph (one run each after a warm-up), embedded Relate in Node on the same machine.
-The planted orphans always belong to that graph's featured subject.
+Each row rebuilds the graph from Synthea data with \`syntheaLineage(zip, n)\` (\`SUBJECTS=n\` for \`npm run build-demo\`)
+and seeds a temp store. Rows up to ${publicRows.at(-1).n} come from the public Synthea sample (${patientCount(SYNTHEA_ZIP)} patients, ${publicRows.at(-1).n} of them pass the demo's
+filter: alive, 3+ encounters, medications). ${generated
+    ? `The ${generated.n}-subject row comes from a run of the public Synthea generator (v4.0.0, Java 17, seed 42, reference date 20261201,
+\`node scripts/fetch-data.mjs --generate 1000\`): ${patientCount(BIG_ZIP).toLocaleString("en-US")} patients generated (1,000 living plus those who died), ${generated.n} pass the filter.`
+    : "The largest row was measured earlier from a generated Synthea run (`node scripts/fetch-data.mjs --generate 1000`, Java 17) and is kept as is; it was not re-measured in this run."}
+Timings are medians over every subject in that graph (one run each after a warm-up), embedded Relate in Node on the same machine.
+The planted orphans always belong to that graph's featured subject, so "false positives" here counts any other subject flagged on any object.
 
 | Subjects | Nodes | Relationships | Record-only finds | Graph finds | Planted orphans found | False positives | trace ms | deletion_order ms | suspected_copies ms | verify ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-${out.map((r) => `| ${r.n} | ${r.nodes} | ${r.rels} | ${r.records} / ${r.records + r.copies} (${pct(r.records, r.records + r.copies)}) | ${r.records + r.copies} / ${r.records + r.copies} | ${r.found} / ${r.planted} | ${r.fp} | ${med(r.ms.trace)} | ${med(r.ms.deletion_order)} | ${med(r.ms.suspected_copies)} | ${med(r.ms.verify)} |`).join("\n")}
+${[...out.map(rowText), ...keptRows].join("\n")}
 
-These are the only sizes measured. They show per-request queries stay interactive as the graph grows ${Math.round(out.at(-1).nodes / out[0].nodes)}x; they say nothing about
+These are the only sizes measured. They show per-request queries stay interactive as the graph grows ${Math.round((generated ?? out.at(-1)).nodes / out[0].nodes)}x; they say nothing about
 millions of subjects or about stores other than Relate's single-file mode.
+`;
+}
+// Precision at scale: plant the same five stray copies for EVERY subject of the big generated population. The population
+// (names, towns, birth dates, conditions) is Synthea's; only the five orphan templates are ours. Another subject's orphan
+// showing up in a subject's suspected copies is a false positive, which real surname/town/condition collisions produce.
+let precisionStats = JSON.parse(precision?.match(/<!-- stats:(.*?) -->/)?.[1] ?? "null");
+if (existsSync(BIG_ZIP)) {
+  const data = syntheaLineage(BIG_ZIP, 1000, { plant: "all" });
+  const c = Database.open(":memory:").connect();
+  seed((q, p) => c.query(q, p), data);
+  const people = data.entities.filter((e) => e.kind === "subject");
+  const owner = new Map(data.entities.filter((e) => e.owner).map((e) => [e.id, e.owner]));
+  const groupInto = (items, key) => items.reduce((m, x) => m.set(key(x), [...(m.get(key(x)) ?? []), x]), new Map());
+  const owned = groupInto([...owner].map(([id, who]) => ({ id, who })), (o) => o.who);
+  const ids = new Map(people.map((p) => [p.id, p.identifiers]));
+  const kindOf = (id) => id.replace(/^orphan-/, "").replace(/-[0-9a-f]{8}$/, "");
+  const cause = {}, missedBy = {}, withFp = new Set(), ms = [];
+  let tp = 0, fp = 0;
+  for (const s of people) {
+    const r = run(c, "suspected_copies", { subject: s.id });
+    ms.push(r.consume().elapsedMs);
+    const hit = new Set();
+    for (const row of r.rows) {
+      if (owner.get(row.id) === s.id) { tp++; hit.add(row.id); }
+      else if (owner.has(row.id)) {
+        fp++;
+        withFp.add(s.id);
+        const [aFirst, aLast] = ids.get(owner.get(row.id));
+        const [first, last, birth, town] = s.identifiers;
+        const why = aFirst === first && aLast === last ? "same first and last name"
+          : row.matched.includes(town) ? "same last name + same town" : row.matched.includes(birth) ? "same last name + same birth date" : "same last name + a shared condition";
+        cause[why] = (cause[why] ?? 0) + 1;
+      }
+    }
+    for (const o of owned.get(s.id) ?? []) if (!hit.has(o.id)) missedBy[kindOf(o.id)] = (missedBy[kindOf(o.id)] ?? 0) + 1;
+  }
+  const byLast = groupInto(people, (p) => p.identifiers[1]);
+  const sharing = people.filter((p) => byLast.get(p.identifiers[1]).length > 1);
+  const names = groupInto(people, (p) => `${p.identifiers[0]} ${p.identifiers[1]}`);
+  assert.equal(tp + Object.values(missedBy).reduce((t, x) => t + x, 0), owner.size, "every planted orphan is either found or missed");
+  assert.equal(Object.values(cause).reduce((t, x) => t + x, 0), fp, "every false positive has a cause");
+  precisionStats = {
+    subjects: people.length, planted: owner.size, tp, fp, withFp: withFp.size, cause, missedBy,
+    sharingLast: sharing.length, sharingLastWithFp: sharing.filter((p) => withFp.has(p.id)).length,
+    fullNameCollisions: [...names.values()].filter((g) => g.length > 1).length,
+    medianMs: Number(median(ms).toFixed(1)), maxMs: Number(Math.max(...ms).toFixed(0)), nodes: data.entities.length, patients: patientCount(BIG_ZIP),
+  };
+}
+let precisionLine = "";
+if (precisionStats) {
+  const p = precisionStats;
+  const n = (x) => x.toLocaleString("en-US");
+  precisionLine = ` At scale (${n(p.subjects)} generated Synthea subjects, ${n(p.planted)} planted orphans): planted recall ${(100 * p.tp / p.planted).toFixed(1)}%, ${n(p.fp)} false positives from shared surnames (precision ${(100 * p.tp / (p.tp + p.fp)).toFixed(1)}%), ${n(p.withFp)} subjects (${(100 * p.withFp / p.subjects).toFixed(1)}%) with at least one.`;
+  precision = `## Suspected copies at scale (precision on a population we did not write)
+
+The five stray-copy texts are templates written for this demo (*planted*), so recall below measures the query on those templates. What is real
+is the population they are matched against: ${n(p.subjects)} Synthea subjects (v4.0.0, seed 42; ${n(p.patients)} patients generated, ${n(p.subjects)} pass the demo's filter) with their real
+names, towns, birth dates and conditions, so name collisions are not hand-picked. Here the same five orphans are planted for **every** subject
+(${n(p.planted)} planted objects) and each subject's \`suspected_copies\` is run. Another subject's orphan in the result is a false positive.
+
+| Measure | Result |
+| --- | ---: |
+| Subjects / planted orphans (${n(p.nodes)}-node graph) | ${n(p.subjects)} / ${n(p.planted)} |
+| Planted recall (a subject's own orphans found) | ${n(p.tp)} / ${n(p.planted)} (${(100 * p.tp / p.planted).toFixed(1)}%) |
+| False positives (another subject's orphan flagged) | ${n(p.fp)} |
+| Precision | ${(100 * p.tp / (p.tp + p.fp)).toFixed(1)}% |
+| Subjects with at least one false positive | ${n(p.withFp)} of ${n(p.subjects)} (${(100 * p.withFp / p.subjects).toFixed(1)}%) |
+| Subjects who share a last name with another subject | ${n(p.sharingLast)}; ${n(p.sharingLastWithFp)} of them (${(100 * p.sharingLastWithFp / p.sharingLast).toFixed(1)}%) had a false positive |
+| Pairs of subjects with the same first and last name | ${p.fullNameCollisions} |
+| False positives by cause | ${Object.entries(p.cause).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${n(v)}`).join("; ") || "none"} |
+| Own orphans not returned, by template | ${Object.entries(p.missedBy).map(([k, v]) => `${k}: ${v}`).join("; ") || "none"} |
+| \`suspected_copies\` per subject | median ${p.medianMs} ms, max ${p.maxMs} ms |
+
+The gate (last name plus one other identifier) lets a shared surname through when the two people also share a town, a birth date or a condition from their top three; the split is in the table.
+They are suspicions to investigate, never proof. An untested way to tighten it: also require the first name or the birth date. The committed 12-subject store and its thresholds were not changed.
+Not a claim about other populations or real stray-copy wording.
+<!-- stats:${JSON.stringify(p)} -->
 `;
 }
 const J = real.jaffle, M = real.marquez;
@@ -287,7 +379,7 @@ ${timings.map((t) => `| ${t.name} | ${t.rows} | ${t.ms.toFixed(2)} |`).join("\n"
 
 Timings are for a ${graph.nodes}-node / ${graph.relationships}-relationship store on one laptop. They show the queries are interactive at this size;
 they are not a scaling claim. The browser runs the same files in Relate WASM and shows its own timings live.
-${scaling ? `\n${scaling}` : ""}
+${scaling ? `\n${scaling}` : ""}${precision ? `\n${precision}` : ""}
 ## Limits
 
 The graph trace only knows what is modeled. \`suspected_copies\` adds a content search for copies with no lineage, but it only
@@ -300,7 +392,7 @@ writeFileSync("docs/results.md", md);
 
 // The same numbers go into README.md and docs/devpost.md between markers, so no result is hand-typed.
 const pick = (name) => `\`${name}\` ${timings.find((t) => t.name === name).ms.toFixed(1)} ms`;
-const summary = `${md.match(/\| \| Record-only delete[\s\S]*?\n\n/)[0]}Unmodeled copies (${plantedIds.length} planted, no lineage edge): record-only ${unmodeled.recordOnly}/${plantedIds.length}, lineage trace ${unmodeled.trace}/${plantedIds.length}, similarity search (\`suspected_copies\`) ${found}/${plantedIds.length}, ${fps} false positives across all ${subjects.length} subjects.
+const summary = `${md.match(/\| \| Record-only delete[\s\S]*?\n\n/)[0]}Unmodeled copies (${plantedIds.length} planted, no lineage edge): record-only ${unmodeled.recordOnly}/${plantedIds.length}, lineage trace ${unmodeled.trace}/${plantedIds.length}, similarity search (\`suspected_copies\`) ${found}/${plantedIds.length}, ${fps} false positives across all ${subjects.length} subjects.${precisionLine}
 
 Query medians for ${featured.title} on the ${graph.nodes}-node / ${graph.relationships}-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): ${["trace", "deletion_order", "suspected_copies", "verify", "search"].map(pick).join(", ")}. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
 `;

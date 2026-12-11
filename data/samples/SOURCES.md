@@ -11,6 +11,16 @@ Nothing here is downloaded at run time. Each `fetch-*` script is explicit, and t
 | Script | `npm run fetch-data` (saved to `data/raw/`, gitignored) |
 | License | Apache-2.0 (https://github.com/synthetichealth/synthea) |
 
+### Synthea generator run (larger benchmark rows)
+
+| | |
+| --- | --- |
+| Generator | `synthea-with-dependencies.jar`, release [v4.0.0](https://github.com/synthetichealth/synthea/releases/tag/v4.0.0) (2026-03-05), Apache-2.0, needs Java 17+ |
+| Script | `node scripts/fetch-data.mjs --generate 1000` (jar saved to `data/raw/`, gitignored) |
+| Command | `java -jar synthea-with-dependencies-v4.0.0.jar -s 42 -p 1000 -r 20261201 Massachusetts --exporter.csv.export=true --exporter.fhir.export=false ...` |
+| Output | `data/raw/synthea_1000_csv.zip` (gitignored); seed 42 and the fixed reference date make it reproducible |
+| Without Java | the script says so and keeps the public sample; the benchmark then keeps the previously measured large rows |
+
 ## dbt `jaffle_shop` (real dbt lineage)
 
 | | |
