@@ -1,5 +1,7 @@
 # Forget Me For Real
 
+[![CI](https://github.com/mahanteshimath/forget-me-for-real/actions/workflows/ci.yml/badge.svg)](https://github.com/mahanteshimath/forget-me-for-real/actions/workflows/ci.yml) [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/mahanteshimath/forget-me-for-real?quickstart=1)
+
 **One erasure request, every copy: a graph trace of a patient's data through notes, embeddings, training sets and CRMs, with a safe deletion plan, running live in Relate in your browser.**
 
 ![Pick a patient, compare record-only deletion with the graph trace, check blast radius and findings, then verify](docs/demo.gif)
@@ -11,7 +13,8 @@ Live demo: https://main.d1aovixihymb86.amplifyapp.com/ · Video (2 min): https:/
 1. **No install:** open the [live demo](https://main.d1aovixihymb86.amplifyapp.com/). Relate runs as WebAssembly in your tab.
 2. Click **Record-only delete** to see what a normal deletion misses (6 of 33 objects reached).
 3. Click the **RAG vector index** node for its blast radius, then **Simulate erasure** and **Reset**.
-4. **Locally:** `git clone https://github.com/mahanteshimath/forget-me-for-real && cd forget-me-for-real && npm install && npm run dev`. The store `data/forget-me-demo.rl` is committed, so no download, server or API key is needed.
+4. **Locally:** `git clone https://github.com/mahanteshimath/forget-me-for-real && cd forget-me-for-real && npm install && npm run dev`. The store `data/forget-me-demo.rl` is committed, so no download, server or API key is needed. Or click **Open in GitHub Codespaces** above; it runs `npm install` and forwards port 5173.
+5. **Guided:** click **Take the 60-second tour** (or open [`?tour=1`](https://main.d1aovixihymb86.amplifyapp.com/?tour=1)). Five steps, arrow keys to move, Esc to skip. Every view is a shareable link: `?subject=<id>&view=graph|record-only&focus=<nodeId>&tour=1`, e.g. [the vector index blast radius in record-only view](https://main.d1aovixihymb86.amplifyapp.com/?subject=subject-43dbb5e5&view=record-only&focus=vector-index).
 
 ## Use case
 

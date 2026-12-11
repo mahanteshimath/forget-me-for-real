@@ -289,3 +289,11 @@ a { color: inherit; }
   .plan-panel { margin: 0; border: 0; box-shadow: none; }
   .status { border: 0; padding: 0; }
 }
+
+.tour-button { padding: 6px 11px; border: 1px solid var(--accent); border-radius: 6px; background: transparent; color: var(--accent-ink); font: inherit; font-size: 0.78rem; cursor: pointer; }
+.tour-button:hover:not(:disabled) { background: var(--accent); color: var(--paper); }
+.tour-button:disabled { opacity: 0.5; cursor: default; }
+.tour { position: fixed; right: 24px; bottom: 24px; z-index: 40; width: min(380px, calc(100vw - 48px)); padding: 16px 18px; border-radius: 10px; background: var(--ink); color: var(--paper); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25); }
+.tour p { margin: 0 0 10px; line-height: 1.45; }
+.tour-actions { display: flex; gap: 8px; justify-content: flex-end; }
+@media print { .tour, .tour-button { display: none; } }

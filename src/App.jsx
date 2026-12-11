@@ -3,6 +3,7 @@ import LineageGraph, { reach } from "./LineageGraph.jsx";
 import { CYPHER, openRelate } from "./relate.js";
 
 const REPO = "https://github.com/mahanteshimath/forget-me-for-real";
+const URL_PARAMS = new URLSearchParams(location.search);
 
 const STAGES = [
   ["record", "Source records", "HAS_RECORD"],
@@ -205,6 +206,53 @@ function Findings({ findings }) {
   );
 }
 
+// After a simulated erasure the trace holds only retained records and the stores that keep them.
+function retained(graph) {
+  const title = (id) => graph.nodes.find((n) => n.id === id)?.title ?? id;
+  const placed = graph.edges.filter((e) => e.type === "STORED_IN");
+  const records = graph.nodes.filter((n) => n.kind === "record");
+  if (!records.length) return "";
+  const stores = new Set(placed.map((e) => e.to));
+  const multi = records.map((r) => [r, placed.filter((e) => e.from === r.id)]).filter(([, held]) => held.length > 1);
+  return `: ${records.length} retained records, ${placed.length} record-store copies across ${stores.size} systems`
+    + (multi.length ? ` (${multi.map(([r, held]) => `${r.title} is held by ${held.map((e) => title(e.to)).join(" and ")}`).join("; ")})` : "");
+}
+
+const TOUR = [
+  { target: "graph-title", text: "Record-only delete: deleting the patient's records misses every copy greyed out here." },
+  { target: "graph-title", text: "Blast radius of the RAG vector index: one store feeds the copilot and holds every patient." },
+  { target: "findings-title", text: "What a flat table can't tell you: shared chunks, retention blocks, blind spots and suspected copies with no lineage." },
+  { target: "plan-title", text: "Simulated erasure: the plan runs inside a Relate transaction in this tab, then the trace is re-run. Retained records stay, restricted." },
+  { target: "plan-title", text: "Reset rolls the transaction back. Nothing outside this browser tab changed." },
+];
+
+function Tour({ step, onStep, onClose }) {
+  const next = useRef(null);
+  useEffect(() => {
+    next.current?.focus();
+    document.getElementById(TOUR[step].target)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const key = (e) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowRight" && step < TOUR.length - 1) onStep(step + 1);
+      if (e.key === "ArrowLeft" && step > 0) onStep(step - 1);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [step]);
+  const last = step === TOUR.length - 1;
+  return (
+    <div className="tour" role="dialog" aria-modal="false" aria-labelledby="tour-title">
+      <p id="tour-title"><b>Tour {step + 1} / {TOUR.length}</b></p>
+      <p aria-live="polite">{TOUR[step].text}</p>
+      <div className="tour-actions">
+        <button className="secondary-button" onClick={onClose}>Skip (Esc)</button>
+        <button className="secondary-button" onClick={() => onStep(step - 1)} disabled={!step}>Back</button>
+        <button ref={next} className="primary-button compact" onClick={() => (last ? onClose() : onStep(step + 1))}>{last ? "Done" : "Next →"}</button>
+      </div>
+    </div>
+  );
+}
+
 function Plan({ relate, subject, graph, order, suspect, statuses, setStatuses, simulation, onSimulate, onReset }) {
   const investigate = suspect.rows.map((r) => ({
     phase: 5, id: r.id, title: r.title, kind: "derived", system: r.stores.join(", "),
@@ -239,7 +287,7 @@ function Plan({ relate, subject, graph, order, suspect, statuses, setStatuses, s
         {simulation ? (
           <>
             <p role="status">
-              <b className="num">{simulation.erasablePaths}</b> erasable paths remaining · <b className="num">{simulation.restrictedPaths}</b> paths kept under restriction.
+              <b className="num">{simulation.erasablePaths}</b> erasable paths remaining · <b className="num">{simulation.restrictedPaths}</b> paths kept under restriction{retained(graph)}.
               <small> Simulated inside a Relate transaction in this tab, then re-traced. Nothing outside the browser changed.</small>
             </p>
             <button className="secondary-button" onClick={onReset}>Reset (roll back)</button>
@@ -290,13 +338,14 @@ export default function App() {
   const [subjectId, setSubjectId] = useState("");
   const [graph, setGraph] = useState(null);
   const [findings, setFindings] = useState(null);
-  const [mode, setMode] = useState("graph");
+  const [mode, setMode] = useState(() => (URL_PARAMS.get("view") === "record-only" ? "naive" : "graph"));
   const [selectedId, setSelectedId] = useState(null);
   const [statuses, setStatuses] = useState({});
   const [simulation, setSimulation] = useState(null);
   const [error, setError] = useState("");
+  const [tourStep, setTourStep] = useState(URL_PARAMS.get("tour") === "1" ? 0 : null);
   const planRef = useRef(null);
-  const pendingSelect = useRef(null);
+  const pendingSelect = useRef(URL_PARAMS.get("focus"));
 
   useEffect(() => {
     openRelate()
@@ -304,7 +353,8 @@ export default function App() {
         const list = db.run("subjects").rows;
         setRelate(db);
         setSubjects(list);
-        setSubjectId((list.find((s) => s.featured) ?? list[0])?.id ?? "");
+        const wanted = URL_PARAMS.get("subject");
+        setSubjectId((list.find((s) => s.id === wanted) ?? list.find((s) => s.featured) ?? list[0])?.id ?? "");
       })
       .catch((e) => setBootError(e.message));
   }, []);
@@ -353,6 +403,25 @@ export default function App() {
     query(subjectId);
   };
 
+  // Keep ?subject=&view=&focus=&tour= in sync so any state can be shared as a link.
+  useEffect(() => {
+    if (!subjectId) return;
+    const params = new URLSearchParams({ subject: subjectId, view: mode === "naive" ? "record-only" : "graph" });
+    if (selectedId) params.set("focus", selectedId);
+    if (tourStep !== null) params.set("tour", "1");
+    history.replaceState(null, "", `?${params}`);
+  }, [subjectId, mode, selectedId, tourStep]);
+
+  // Each tour step sets its own state, so Back and Next work in any order.
+  const ready = Boolean(findings);
+  useEffect(() => {
+    if (tourStep === null || !ready) return;
+    if (tourStep === 3) { if (!simulation) simulate(); return; }
+    if (simulation) reset();
+    setMode(tourStep === 0 ? "naive" : "graph");
+    setSelectedId(tourStep === 1 ? "vector-index" : null);
+  }, [tourStep, ready]);
+
   const subject = subjects.find((item) => item.id === subjectId);
   const counts = useMemo(() => {
     const tally = {};
@@ -372,6 +441,7 @@ export default function App() {
           <span><b>Forget Me For Real</b><small>Erasure lineage on Relate</small></span>
         </a>
         <nav className="header-nav" aria-label="Project">
+          <button className="tour-button" onClick={() => setTourStep(0)} disabled={!findings}>Take the 60-second tour</button>
           <a href={REPO} target="_blank" rel="noreferrer">Source on GitHub ↗</a>
           <span className="demo-badge"><i /> Synthetic data · dry run</span>
         </nav>
@@ -468,6 +538,7 @@ export default function App() {
         </div>
       </main>
 
+      {tourStep !== null && <Tour step={tourStep} onStep={setTourStep} onClose={() => setTourStep(null)} />}
       <footer className="forget-footer">
         <p><b>Important:</b> the graph shows only modeled lineage. This demo builds a dry-run plan; it does not delete data or prove that unmodeled copies are gone. Not legal advice.</p>
         <p>

@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The public Synthea sample (gitignored) feeds the store build, the benchmark and the scaling table.
+      - run: npm run fetch-data
+      # Rebuilds the store on the runner and runs the self-check; the committed store is untouched.
+      - run: npm run build-demo
+      # Exits non-zero if suspected-copy recall < 5/5 or false positives > 1.
+      - run: npm run benchmark
+      - run: npm test
+      - run: npm run build
