@@ -18,7 +18,7 @@ Delete my data: Forget Me finds the 110 copies your patient database doesn't kno
 
 ## Built with (tech tags)
 
-relate, cypher, neo4j, webassembly, graph-database, embedded-database, mcp, model-context-protocol, javascript, node.js, react, react-flow, dagre, vite, synthea, gdpr, dpdp, privacy-engineering, data-lineage, full-text-search, healthcare, aws-amplify, playwright
+relate, cypher, neo4j, webassembly, graph-database, embedded-database, mcp, model-context-protocol, javascript, node.js, react, react-flow, dagre, vite, synthea, gdpr, dpdp, privacy-engineering, data-lineage, openlineage, full-text-search, vector-search, healthcare, aws-amplify, github-actions, playwright
 
 ## Screenshots (upload in this order, with captions)
 
@@ -36,6 +36,16 @@ relate, cypher, neo4j, webassembly, graph-database, embedded-database, mcp, mode
 | 10 | `docs/screenshots/09-after-erasure-trace.png` | Re-trace after the simulation, then rolled back. |
 | 11 | `docs/screenshots/10-cypher-profile.png` | View the Cypher: the named query and its live PROFILE plan from Relate WASM. |
 | 12 | `docs/screenshots/11-laptop-1366.png` / `12-mobile.png` | Readable on a laptop and on a phone. |
+| 13 | `docs/screenshots/13-suspected-copies.png` | Suspected copies: objects that mention the patient but no lineage path reaches, found by full-text plus toy vector search. |
+| 14 | `docs/screenshots/14-agent-guard.png` | Agent guard: an MCP tool denies writing a patient's data while their erasure request is pending. |
+
+## New since submission (paste as an update)
+
+- **Suspected copies (no lineage).** A new `suspected_copies.cypher` fuses Relate's full-text index with a vector index over a toy local embedding to flag objects that mention a patient but that no lineage path reaches. On 5 planted synthetic orphans the benchmark compares record-only, lineage trace and similarity search (numbers under Results) and fails if recall or false positives regress.
+- **Erasure guard for AI agents.** `npm run mcp:guard` starts a small MCP server with `can_store`, `erasure_plan` and `who_holds`, each backed by a named Cypher file on the read-only store. An agent asking to put a patient's note into the RAG index gets `deny` while that patient's erasure request is pending.
+- **From real metadata.** An OpenLineage importer (script and a Relate extension, `relate run openlineage-to-lineage`) turns RunEvents from Spark, Airflow or dbt into `DERIVED_INTO`/`STORED_IN` edges on a temp copy.
+- **Scale check.** The benchmark rebuilds the graph at 12, 50 and 100 Synthea subjects and reports coverage and query medians at each size.
+- **Judge experience.** A 60-second guided tour (keyboard accessible, skippable), shareable deep links (`?subject=&view=&focus=&tour=1`), Open in Codespaces, and CI on Ubuntu and Windows that runs the self-check, the benchmark thresholds, the tests and the build.
 
 ---
 
@@ -60,6 +70,7 @@ Pick one of 12 synthetic patients. Forget Me For Real answers the questions a pr
 - **What must not be deleted?** One retrieval chunk mixes Rodney's note with another patient's (Wilbur Goldner). Deleting it would damage Wilbur's data, so the graph flags it as a two-direction path: **redact, don't delete**. Records governed by a retention rule (a Massachusetts medical-records statute and a claims-retention rule) are marked **restrict until 2046 / 2033**, with the path to the rule. This follows GDPR Art. 17(3)(b).
 - **Who else is affected?** Click any store to see its blast radius (which services read it) and its holders (which subjects it still contains). The RAG vector index feeds the clinical copilot and the support chatbot, and holds data for all 12 patients.
 - **What can't the graph see?** Services that read a store with no lineage edge behind them are flagged as **blind spots**. The graph says honestly that it doesn't know what's in there.
+- **What did nobody model?** *Suspected copies* searches every object's text by full-text and a toy local embedding for the patient's name, birth date, town and conditions, and flags matches no lineage path reaches (a notebook CSV, a cached chatbot transcript, a CRM note...). They enter the plan as *Investigate and link or purge*: suspicions, not proof.
 - **In what order?** A safe deletion order: stop the readers first, purge copies deepest-first, erase or restrict the sources, then verify each store.
 - **Did it work?** *Simulate erasure* runs the plan inside a Relate transaction in the browser, re-runs the trace (**0 erasable paths remaining, 6 kept under restriction**), shows each row moving from proposed to acknowledged to verified, and then rolls everything back.
 - **Export:** CSV for the spreadsheet people, JSON for systems, and a print view for the file.
@@ -68,7 +79,7 @@ The app never claims anything was actually deleted. Every action is a proposal, 
 
 ## How it uses Relate
 
-**Mode: single file.** One committed store, `data/forget-me-demo.rl` (about 250 KB, 217 nodes, 515 relationships), is used four ways:
+**Mode: single file.** One committed store, `data/forget-me-demo.rl` (about 700 KB; node and relationship counts under Results), is used four ways:
 
 1. **In the browser, live.** `@relate/relate-wasm` runs every query in the tab: trace, blast radius, holders, shared chunks, retention, blind spots, deletion order, full-text search and verify. The query time shown in the UI is measured in your browser, not precomputed. "View the Cypher" shows the named query and the live `PROFILE` plan Relate returns.
 2. **In Node.** `@relate/relate` (embedded) builds the store from Synthea CSVs, runs a self-check, and powers the benchmark. Everything except the builder opens the store read-only.
@@ -77,9 +88,9 @@ The app never claims anything was actually deleted. Every action is a proposal, 
 
 **What the graph models:** `Subject -HAS_RECORD-> Record -DERIVED_INTO*-> Derived/Embedding -STORED_IN-> Store -READ_BY-> Consumer`, plus `CONSUMED_BY` from specific objects to readers, and `Record -GOVERNED_BY-> RetentionRule {law, years}`.
 
-**Relate features used:** single-file store, uniqueness constraint and property indexes, a full-text index with `SEARCH`, quantified path patterns, `EXISTS`/`COUNT` subqueries, transactions with rollback (in WASM), `PROFILE`, the CLI, the MCP server, and `relate push --dry-run` to show the path from a local file to Neo4j Aura.
+**Relate features used:** single-file store, uniqueness constraint and property indexes, a full-text index and a vector index with `SEARCH` (fused in one query for suspected copies), quantified path patterns, `EXISTS`/`COUNT` subqueries, transactions with rollback (in WASM), `PROFILE`, the CLI, the MCP server, a Relate extension (`relate extension init` / `relate run`) for OpenLineage import, and `relate push --dry-run` to show the path from a local file to Neo4j Aura.
 
-All the queries live as 11 named `.cypher` files in `cypher/`: `trace`, `blast_radius`, `holders`, `shared_chunks`, `retention_blocks`, `deletion_order`, `blind_spots`, `search`, `simulate_erasure`, `verify` and `subjects`. The browser, Node, the benchmark, the CLI and the MCP examples all run the same files, so the README examples can't drift from what the app runs.
+All the queries live as 14 named `.cypher` files in `cypher/`: `trace`, `blast_radius`, `holders`, `shared_chunks`, `retention_blocks`, `deletion_order`, `blind_spots`, `suspected_copies`, `search`, `simulate_erasure`, `verify`, `subjects`, `can_store` and `import_openlineage`. The browser, Node, the benchmark, the CLI, the MCP examples and the agent guard all run the same files, so the README examples can't drift from what the app runs.
 
 ## How I built it
 
@@ -92,20 +103,24 @@ Setup for judges is `npm install && npm run dev`. The `.rl` file is committed, s
 
 ## Results
 
-Measured on the committed store across 12 patients (`npm run benchmark`, [results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md)):
+Measured on the committed store across 12 patients (`npm run benchmark`, [results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md)). The block below is written by the benchmark:
 
+<!-- benchmark:start -->
 | | Record-only delete | Forget Me (graph trace) |
 | --- | ---: | ---: |
-| Personal-data objects found | **72 / 182** (40%) | **182 / 182** (100%) |
-| Derived copies left behind | 110 of 110 | 2 shared chunks, kept for the other patient and queued for redaction |
-| Paths a re-trace still sees | 0, a false "done" | 0 erasable, 72 restricted under retention |
-| Shared-chunk conflicts caught | 0 | 2 |
-| Retention blocks found | 0 | 60 |
-| Blind-spot readers flagged | 0 | 36 |
+| Personal-data objects found (records + derived copies) | **72 / 182** (40%) | **182 / 182** (100%) |
+| Derived copies left in stores after the delete | 110 of 110 | 2 (shared chunks, kept for the other patient and queued for redaction) |
+| Paths a re-trace can still see from the patient | 0 (the orphans are invisible: the false "done") | 0 erasable, 72 restricted under retention |
+| Shared-chunk conflicts caught (would damage another patient) | 0 | 2 |
+| Retention blocks found (restrict, don't erase) | 0 | 60 |
+| Blind-spot readers flagged (read a store, no lineage) | 0 | 36 |
+
+Unmodeled copies (5 planted, no lineage edge): record-only 0/5, lineage trace 0/5, similarity search (`suspected_copies`) 5/5, 0 false positives across all 12 subjects.
+
+Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 8.6 ms, `deletion_order` 3.9 ms, `suspected_copies` 4.3 ms, `verify` 1.2 ms, `search` 0.5 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
+<!-- benchmark:end -->
 
 The most important row is the third. After a record-only delete, re-running the trace finds **nothing**, because the orphaned copies no longer connect to the patient. The naive check passes while 110 copies remain. The graph plan removes copies before their sources, so verification means something.
-
-Query timings on a laptop (AMD Ryzen AI 5 PRO, Node, median of 30 warm runs) for the featured patient: trace 2.64 ms, deletion order 1.13 ms, holders 0.59 ms, verify 0.42 ms, and everything else under 0.35 ms. The store is small (217 nodes, 515 relationships), so these numbers show the app is interactive, not that it scales. The browser shows its own live timings.
 
 ## Challenges
 
@@ -117,7 +132,8 @@ Query timings on a laptop (AMD Ryzen AI 5 PRO, Node, median of 30 warm runs) for
 
 ## Limits (read this before trusting a result)
 
-- The graph only knows what is modeled. It cannot discover unmodeled copies, third-party backups, logs, or caches.
+- The graph only knows what is modeled. `suspected_copies` can flag copies with no lineage by content, but only in stores loaded into the graph. It uses a toy local embedding (character trigrams: spelling, not meaning) and a hand-set threshold tuned on 5 planted, synthetic orphans, so its 5/5 shows the query works on this model, not real-world recall. It cannot see third-party backups, logs, or caches.
+- Scaling was measured at 12, 50 and 100 subjects, the most the public Synthea sample yields after the demo's filter. Nothing larger was measured.
 - It cannot tell whether trained model weights need remediation. It can only point at the training set.
 - "0 erasable paths" means the **modeled plan** is complete, not that data is gone. Nothing in this demo deletes anything. The simulation is rolled back.
 - Retention periods are illustrative and aren't legal advice.
@@ -136,14 +152,14 @@ The hard part of erasure isn't deleting. It's knowing what exists and in what or
 
 ## What's next
 
-- Connectors that build the lineage from real metadata: dbt manifests, vector-store collection metadata, and CRM export logs.
+- More connectors that build the lineage from real metadata: dbt manifests, vector-store collection metadata, and CRM export logs (OpenLineage RunEvents already work).
 - Acknowledgement tracking per system owner, with signed receipts.
 - `relate push` to Neo4j Aura for an organization-wide lineage store, with the single-file version kept as an offline audit copy.
-- Packaging the Synthea-to-lineage importer as a reusable Relate extension.
+- A real embedding model (run locally) in place of the toy one, with recall measured on unplanted data.
 
 ## Disclosure
 
 - Built for the Relate by Neo4j Hackathon. It is not affiliated with or endorsed by Neo4j.
 - **AI tools:** GitHub Copilot (agent mode in VS Code) helped write code, Cypher, tests, the benchmark, the docs and the launch video. I chose the design and checked the outputs.
-- **Third-party:** React, React Flow, dagre, Vite, fflate, Synthea sample data (MITRE), Hyperframes for the video, ffmpeg, Playwright.
+- **Third-party:** React, React Flow, dagre, Vite, fflate, the MCP TypeScript SDK and zod (agent guard), the OpenLineage RunEvent format (spec only, no library), Synthea sample data (MITRE), Hyperframes for the video, ffmpeg, Playwright. The toy embedding is local code, not an AI model; the app calls no AI service.
 - **Reused code:** the repo started from my earlier ZebraTrail prototype (an HPO rare-disease graph). It is not part of this entry and lives on the `zebratrail` branch. Nothing on `main` uses it.

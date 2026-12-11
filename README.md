@@ -33,7 +33,7 @@ Healthcare is the example domain because the copies are realistic and the stakes
 
 ## How it uses Relate
 
-**Mode: single file.** One committed store, [`data/forget-me-demo.rl`](data/forget-me-demo.rl) (~280 KB), opened three ways:
+**Mode: single file.** One committed store, [`data/forget-me-demo.rl`](data/forget-me-demo.rl) (~700 KB, mostly the toy embedding vectors), opened three ways:
 
 | Where | How | Access |
 | --- | --- | --- |
@@ -97,8 +97,10 @@ graph LR
   RL -->|vite plugin: /api/graph.json| W[Browser: Relate WASM + React Flow]
   RL --> CLI[relate query]
   RL --> MCP[relate serve --mcp stdio]
+  RL --> G[mcp/guard.mjs: agent guard MCP]
   RL --> B[npm run benchmark]
-  Q[cypher/*.cypher] --> W & CLI & MCP & B
+  OL[OpenLineage RunEvents] -->|import-openlineage / relate run| T[(temp copy or your own .rl)]
+  Q[cypher/*.cypher incl. suspected_copies: full-text + vector SEARCH] --> W & CLI & MCP & G & B & T
 ```
 
 ## Setup and run
@@ -113,10 +115,11 @@ npm run dev        # http://localhost:5173, served from the committed data/forge
 That's it. Optional:
 
 ```bash
-npm run benchmark  # record-only vs graph for all 12 subjects, writes docs/results.md
+npm run benchmark  # record-only vs graph for all 12 subjects + scaling at 12/50/100; writes docs/results.md and the Results blocks in README/devpost
 npm run build      # static site in dist/ (graph snapshot + WASM), as deployed to AWS Amplify
 npm run fetch-data # download the public Synthea CSV sample to data/raw/
-npm run build-demo # rebuild data/forget-me-demo.rl from it and run the self-check
+npm run build-demo # rebuild data/forget-me-demo.rl from it and run the self-check (SUBJECTS=n to change the subject count, max 100; the committed store uses 12)
+npm test           # node:test: agent guard decisions, OpenLineage import
 ```
 
 Behind a TLS-inspecting proxy, set `NODE_OPTIONS=--use-system-ca` for `fetch-data`.
@@ -139,9 +142,9 @@ Five questions, with real output from the committed store (`relate` 1.6.0):
 relate query -d data/forget-me-demo.rl --read-only --param store=vector-index < cypher/holders.cypher
 ```
 ```text
-| "subject-43dbb5e5" | "Rodney Hessel"        | 4 | ["Note embedding 3", "Note embedding 2", "Note embedding 1"] |
-| "subject-843db947" | "Wilbur Goldner"       | 4 | ["Note embedding 3", "Note embedding 2", "Note embedding 1"] |
-| "subject-339a269d" | "Anjanette Konopelski" | 3 | ...                                                         |
+| "subject-43dbb5e5" | "Rodney Hessel"        | 4 | ["Note embedding 1", "Shared retrieval chunk", "Note embedding 3"] |
+| "subject-843db947" | "Wilbur Goldner"       | 4 | ["Note embedding 1", "Shared retrieval chunk", "Note embedding 3"] |
+| "subject-339a269d" | "Anjanette Konopelski" | 3 | ...                                                                |
 ... 12 rows
 ```
 
@@ -152,7 +155,7 @@ relate query -d data/forget-me-demo.rl --read-only --param subject=subject-43dbb
    RETURN n.kind AS kind, count(DISTINCT n) AS objects ORDER BY kind"
 ```
 ```text
-consumer,6  derived,6  embedding,4  record,6  store,11        (elapsed_ms 7.8)
+consumer,6  derived,6  embedding,4  record,6  store,11
 ```
 
 ```bash
@@ -186,11 +189,12 @@ relate query -d data/forget-me-demo.rl --read-only --param text=diabetes \
    MATCH (s:Subject)-[:HAS_RECORD|DERIVED_INTO]->+(n) RETURN s.title AS subject, n.title AS title, round(score, 2) AS score"
 ```
 ```text
-| "Wilbur Goldner" | "Problem list (13 active)" | 1.88 |
-| "Eloise Heller"  | "Problem list (8 active)"  | 1.6  |
-| "Eduardo Senger" | "Problem list (13 active)" | 1.29 |
-| "Lani Schaefer"  | "Problem list (10 active)" | 1.25 |
+| "Wilbur Goldner" | "Problem list (13 active)" | 1.87 |
+| "Eloise Heller"  | "Problem list (8 active)"  | 1.59 |
+| "Eduardo Senger" | "Problem list (13 active)" | 1.25 |
 ```
+
+(Only 3 rows: the other 2 of the top 5 hits are Subject nodes themselves, which the `->+` walk back to a subject does not return.)
 
 (On Windows PowerShell, pipe a file instead of `<`: `Get-Content cypher/holders.cypher | relate query ...`, and write `` `$subject `` instead of `\$subject`.)
 
@@ -288,29 +292,38 @@ relate push --to aura.env --database data/forget-me-demo.rl --dry-run
 ```text
 entity                              total  created  updated  skipped  warn  merge key  policy  batches
 Consumer:Entity                         6        6        0        0     0  id         add           1
+Derived:Entity                         77       77        0        0     0  id         add           1
+Embedding:Entity                       37       37        0        0     0  id         add           1
+Entity:ErasureRequest                   3        3        0        0     0  id         add           1
 Entity:Record                          72       72        0        0     0  id         add           1
 Entity:Subject                         12       12        0        0     0  id         add           1
 (Entity)-[:DERIVED_INTO]->(Entity)    110      110        0        0     0             add           1
-(Entity)-[:STORED_IN]->(Entity)       193      193        0        0     0             add           1
+(Entity)-[:STORED_IN]->(Entity)       198      198        0        0     0             add           1
 ...
 ```
 
-This is a dry run only; the demo was not pushed to a live Aura instance.
+This is a dry run only; the demo was not pushed to a live Aura instance. (The output above came from a temp store seeded with the same graph, since an MCP client held the committed file open.)
 
 ## Results
 
-From [docs/results.md](docs/results.md) (`npm run benchmark`, 12 Synthea subjects, simulations on throwaway copies):
+From [docs/results.md](docs/results.md) (`npm run benchmark`, 12 Synthea subjects, simulations on throwaway copies). The block below is written by the benchmark:
 
-| | Record-only delete | Forget Me (graph) |
+<!-- benchmark:start -->
+| | Record-only delete | Forget Me (graph trace) |
 | --- | ---: | ---: |
-| Personal-data objects found | 72 / 182 (40%) | 182 / 182 (100%) |
-| Derived copies orphaned | 110 of 110 | 0; 1 shared chunk is kept for the other patient and queued for redaction (counted once from each of its 2 patients in results.md) |
-| Re-trace after delete | 0 paths (false "done") | 0 erasable; 72 restricted under retention (6 per patient: 5 retained records held in 6 stores) |
-| Shared-chunk conflicts caught | 0 | 2 (one chunk, seen from both patients) |
-| Retention blocks found | 0 | 60 |
-| Blind-spot readers flagged | 0 | 36 |
+| Personal-data objects found (records + derived copies) | **72 / 182** (40%) | **182 / 182** (100%) |
+| Derived copies left in stores after the delete | 110 of 110 | 2 (shared chunks, kept for the other patient and queued for redaction) |
+| Paths a re-trace can still see from the patient | 0 (the orphans are invisible: the false "done") | 0 erasable, 72 restricted under retention |
+| Shared-chunk conflicts caught (would damage another patient) | 0 | 2 |
+| Retention blocks found (restrict, don't erase) | 0 | 60 |
+| Blind-spot readers flagged (read a store, no lineage) | 0 | 36 |
 
-Query medians on a 217-node / 515-relationship store, embedded Relate in Node on a laptop: `trace` 2.6 ms, `deletion_order` 1.1 ms, `verify` 0.4 ms, `search` 0.2 ms. The browser shows its own WASM timings live. These show interactive speed at this size; they are not a scaling claim.
+Unmodeled copies (5 planted, no lineage edge): record-only 0/5, lineage trace 0/5, similarity search (`suspected_copies`) 5/5, 0 false positives across all 12 subjects.
+
+Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 8.6 ms, `deletion_order` 3.9 ms, `suspected_copies` 4.3 ms, `verify` 1.2 ms, `search` 0.5 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
+<!-- benchmark:end -->
+
+After the simulated plan, each patient keeps 6 paths under restriction: 5 retained records held in 6 record-store copies (claims sit in both the billing system and the payer). The app spells this out next to the simulation result.
 
 ## Where the data lives
 
@@ -321,7 +334,7 @@ Query medians on a 217-node / 515-relationship store, embedded Relate in Node on
 
 ## Limitations
 
-A lineage graph only knows what was modeled. `suspected_copies` can flag unmodeled copies by content, but only in stores loaded into the graph, with a toy embedding and a hand-set threshold tuned on planted, synthetic orphans; it cannot see third-party backups or logs, or decide whether trained model weights need remediation (training rows are marked *review*). "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
+A lineage graph only knows what was modeled. `suspected_copies` can flag unmodeled copies by content, but only in stores loaded into the graph, with a **toy embedding** (character trigrams: spelling, not meaning) and a **hand-set threshold** tuned on **5 planted, synthetic orphans**, so 5/5 shows the query works on this model, not real-world recall. It cannot see third-party backups or logs, or decide whether trained model weights need remediation (training rows are marked *review*). Scaling was measured only at 12, 50 and 100 subjects (100 is the most the public Synthea sample yields after the demo's filter). The OpenLineage importer maps stores by namespace host and ids by name segment; a real catalog needs a mapping table. The agent guard is advisory: it only helps if the agent calls it. "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
 
 ## Disclosure
 

@@ -216,4 +216,17 @@ A "0 erasable paths" result means the modeled plan is complete, not that data is
 `;
 mkdirSync("docs", { recursive: true });
 writeFileSync("docs/results.md", md);
+
+// The same numbers go into README.md and docs/devpost.md between markers, so no result is hand-typed.
+const pick = (name) => `\`${name}\` ${timings.find((t) => t.name === name).ms.toFixed(1)} ms`;
+const summary = `${md.match(/\| \| Record-only delete[\s\S]*?\n\n/)[0]}Unmodeled copies (${plantedIds.length} planted, no lineage edge): record-only ${unmodeled.recordOnly}/${plantedIds.length}, lineage trace ${unmodeled.trace}/${plantedIds.length}, similarity search (\`suspected_copies\`) ${found}/${plantedIds.length}, ${fps} false positives across all ${subjects.length} subjects.
+
+Query medians for ${featured.title} on the ${graph.nodes}-node / ${graph.relationships}-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): ${["trace", "deletion_order", "suspected_copies", "verify", "search"].map(pick).join(", ")}. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
+`;
+for (const file of ["README.md", "docs/devpost.md"]) {
+  const text = readFileSync(file, "utf8");
+  const next = text.replace(/(<!-- benchmark:start -->)[\s\S]*?(<!-- benchmark:end -->)/, `$1\n${summary}$2`);
+  if (next === text && !text.includes(summary)) throw new Error(`${file}: missing <!-- benchmark:start/end --> markers`);
+  writeFileSync(file, next);
+}
 console.log(md.split("## Per subject")[0]);
