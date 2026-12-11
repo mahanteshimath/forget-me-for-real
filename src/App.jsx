@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import LineageGraph, { reach } from "./LineageGraph.jsx";
 import { CYPHER, openRelate } from "./relate.js";
+import { DPDP_NOTE, GDPR_CLOCK, buildNotice, groupRecipients } from "../lib/legal.js";
 
 const REPO = "https://github.com/mahanteshimath/forget-me-for-real";
 const URL_PARAMS = new URLSearchParams(location.search);
@@ -18,9 +19,9 @@ const STAGES = [
   ["store", "Storage systems", "STORED_IN"],
   ["consumer", "Services that read them", "CONSUMED_BY · READ_BY"],
 ];
-const PHASES = { 1: "Stop the readers", 2: "Purge copies, deepest first", 3: "Erase or restrict sources", 4: "Verify each store", 5: "Investigate suspected copies (no lineage)" };
+const PHASES = { 1: "Stop the readers", 2: "Purge copies, deepest first", 3: "Erase or restrict sources", 4: "Verify each store", 5: "Investigate suspected copies (no lineage)", 6: "Notify recipients (Art. 19)" };
 const STATUSES = ["proposed", "acknowledged", "verified"];
-const QUERY_NAMES = ["trace", "shared_chunks", "retention_blocks", "deletion_order", "blind_spots", "suspected_copies", "blast_radius", "holders", "search", "simulate_erasure", "verify", "real_lineage_trace"];
+const QUERY_NAMES = ["trace", "shared_chunks", "retention_blocks", "deletion_order", "blind_spots", "suspected_copies", "recipient_notices", "erasure_request", "blast_radius", "holders", "search", "simulate_erasure", "verify", "real_lineage_trace"];
 const stageOf = (kind) => (kind === "embedding" ? "derived" : kind);
 // What "delete the patient record" reaches without lineage: the subject and its directly linked records.
 const recordOnly = (node) => node.kind === "subject" || node.kind === "record";
@@ -264,18 +265,74 @@ function Tour({ step, onStep, onClose }) {
   );
 }
 
-function Plan({ relate, subject, graph, order, suspect, statuses, setStatuses, simulation, onSimulate, onReset }) {
+function RequestClock({ row, who }) {
+  const late = row?.daysLeft < 0;
+  return (
+    <div className="request-clock" role="note">
+      {row?.receivedOn ? (
+        <p>
+          <b>Request clock (GDPR Art. 12(3)):</b> received <span className="num">{row.receivedOn}</span> · due <b className="num">{row.dueOn}</b> ·{" "}
+          <b className={`num${late ? " is-late" : ""}`}>{late ? `${-row.daysLeft} days overdue` : `${row.daysLeft} days left`}</b>
+          <small>Can be extended to <span className="num">{row.extendedDueOn}</span> for complex or numerous requests. {row.id} is a synthetic request.</small>
+        </p>
+      ) : (
+        <p><b>Request clock (GDPR Art. 12(3)):</b> no erasure request on file for this {who}; the demo has three synthetic ones. {GDPR_CLOCK}</p>
+      )}
+      <small>{DPDP_NOTE}</small>
+    </div>
+  );
+}
+
+function Notices({ groups, notices }) {
+  return (
+    <div className="recipients">
+      <div className="recipients-head">
+        <h3>Notify recipients (GDPR Art. 19) <small className="num">{groups.length}</small></h3>
+        {groups.length > 1 && <button className="secondary-button" onClick={() => download("art19-notices.txt", "text/plain", Object.values(notices).join("\n----------------------------------------\n\n"))}>Download all</button>}
+      </div>
+      <p>Art. 19 makes the controller tell every recipient the data was disclosed to about an erasure or restriction, unless that is impossible or disproportionate. These are the third-party stores the lineage says hold this subject's data; each notice is a draft, nothing is sent.</p>
+      {groups.length ? (
+        <ul>
+          {groups.map((g) => (
+            <li key={g.id}>
+              <div><b>{g.recipient}</b><small>{g.objects.map((o) => `${o.object}: ${o.path.join(" → ")}`).join(" · ")}</small></div>
+              <button className="secondary-button" onClick={() => download(`art19-notice-${g.id}.txt`, "text/plain", notices[g.id])}>Download notice (.txt)</button>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="muted">No third-party recipient is modeled for this subject, so there is nobody to notify. That does not prove none exists.</p>}
+    </div>
+  );
+}
+
+function Plan({ relate, subject, graph, findings, who, statuses, setStatuses, simulation, onSimulate, onReset }) {
+  const { order, suspect, retention, recipients, request } = findings;
+  const clock = request.rows[0];
+  const groups = groupRecipients(recipients.rows);
+  const today = new Date().toISOString().slice(0, 10);
+  // What each disclosed object is asked to do: restricted while a retention rule applies, erased otherwise.
+  const actions = Object.fromEntries(order.rows.map((r) => {
+    const keep = retention.rows.find((k) => k.id === r.id);
+    return [r.id, r.actionCode === "restrict" ? { action: "restrict", until: keep?.keepUntil, law: keep?.law } : { action: "erase" }];
+  }));
+  const notices = Object.fromEntries(groups.map((g) => [g.id, buildNotice({ subject, request: clock, recipient: g, actions, today })]));
   const investigate = suspect.rows.map((r) => ({
     phase: 5, id: r.id, title: r.title, kind: "derived", system: r.stores.join(", "),
     actionCode: "investigate", action: "Investigate and link or purge", why: r.reason,
   }));
-  const rows = planRows([...order.rows, ...investigate], graph.why, statuses);
+  const notify = groups.map((g) => ({
+    phase: 6, id: `notice-${g.id}`, title: `Notice to ${g.recipient}`, kind: "store", system: "Third party",
+    actionCode: "notify", action: "Send the Art. 19 notice (draft below)", why: g.objects[0].path.join(" → "),
+  }));
+  const rows = planRows([...order.rows, ...investigate, ...notify], graph.why, statuses);
   const exportJson = () => download("forget-me-deletion-plan.json", "application/json", JSON.stringify({
     title: "Forget Me For Real: dry-run erasure plan",
     generatedAt: new Date().toISOString(),
     subject: { id: subject.id, name: subject.title, synthetic: true },
     execution: "dry run; no external system was contacted",
     coverage: "Only objects and lineage edges modeled in the demo graph are included.",
+    request: clock?.receivedOn ? { id: clock.id, law: clock.law, receivedOn: clock.receivedOn, dueOn: clock.dueOn, daysLeft: clock.daysLeft, extendedDueOn: clock.extendedDueOn } : null,
+    recipients: groups,
     steps: rows,
   }, null, 2));
   const exportCsv = () => {
@@ -294,6 +351,7 @@ function Plan({ relate, subject, graph, order, suspect, statuses, setStatuses, s
           <button className="secondary-button" onClick={() => window.print()}>Print</button>
         </div>
       </div>
+      <RequestClock row={clock} who={who} />
       <div className="simulate">
         {simulation ? (
           <>
@@ -333,6 +391,7 @@ function Plan({ relate, subject, graph, order, suspect, statuses, setStatuses, s
           </tbody>
         </table>
       </div>
+      <Notices groups={groups} notices={notices} />
       <p className="boundary-note">
         This is a plan, not an erasure receipt. Statuses are a simulated workflow. The graph can't see copies nobody
         modeled, third-party backups, or whether trained model weights need remediation; blind spots above are where
@@ -421,6 +480,8 @@ export default function App() {
         blind: relate.run("blind_spots", { subject: id }),
         suspect: relate.run("suspected_copies", { subject: id }),
         order: relate.run("deletion_order", { subject: id }),
+        recipients: relate.run("recipient_notices", { subject: id }),
+        request: relate.run("erasure_request", { subject: id }),
       });
       setError("");
     } catch (e) {
@@ -604,7 +665,7 @@ export default function App() {
         {findings && <Findings findings={findings} who={ds.who} />}
         <div ref={planRef} className="plan-anchor">
           {findings && graph && subject && (
-            <Plan relate={relate} subject={subject} graph={graph} order={findings.order} suspect={findings.suspect} statuses={statuses} setStatuses={setStatuses}
+            <Plan relate={relate} subject={subject} graph={graph} findings={findings} who={ds.who} statuses={statuses} setStatuses={setStatuses}
               simulation={simulation} onSimulate={simulate} onReset={reset} />
           )}
         </div>

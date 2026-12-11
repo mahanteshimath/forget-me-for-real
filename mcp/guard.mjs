@@ -21,6 +21,7 @@ export function guardTools(conn) {
         steps: run(conn, "deletion_order", { subject }).rows,
         suspectedCopies: run(conn, "suspected_copies", { subject }).rows.map(({ id, title, stores, matched, reason }) =>
           ({ id, title, stores, matched, reason, action: "Investigate and link or purge" })),
+        recipients: run(conn, "recipient_notices", { subject }).rows,
       };
     },
     who_holds({ store }) {
@@ -32,7 +33,7 @@ export function guardTools(conn) {
 const TOOLS = {
   can_store: ["Check before an agent writes a subject's data to a store. Denies while an erasure request is pending or if the store is untracked.",
     { subject: z.string().describe('Subject id, e.g. "subject-43dbb5e5"'), target_store: z.string().describe('Store id, e.g. "vector-index"') }],
-  erasure_plan: ["Ordered, proposed erasure plan for a subject (deletion_order) plus suspected copies with no lineage (suspected_copies).",
+  erasure_plan: ["Ordered, proposed erasure plan for a subject (deletion_order), suspected copies with no lineage (suspected_copies) and the third-party recipients to notify under GDPR Art. 19 (recipient_notices).",
     { subject: z.string().describe("Subject id") }],
   who_holds: ["Which subjects a store still holds data for (holders).", { store: z.string().describe('Store id, e.g. "vector-index"') }],
 };

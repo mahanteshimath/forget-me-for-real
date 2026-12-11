@@ -21,6 +21,7 @@ so these numbers measure the method on this model, not any real hospital.
 | Shared-chunk conflicts caught (would damage another patient) | 0 | 2 |
 | Retention blocks found (restrict, don't erase) | 0 | 60 |
 | Blind-spot readers flagged (read a store, no lineage) | 0 | 36 |
+| Third-party recipients to notify under GDPR Art. 19 (with a proof path) | 0 | 12 |
 
 ## Unmodeled copies (no lineage edge)
 
@@ -82,17 +83,17 @@ are built in memory by `cypher/real_lineage_trace.cypher` and the existing plan 
 
 | Query (cypher/*.cypher) | Rows | Median ms |
 | --- | ---: | ---: |
-| trace | 53 | 3.13 |
+| trace | 53 | 4.02 |
 | blast_radius | 2 | 0.04 |
 | shared_chunks | 1 | 0.18 |
-| retention_blocks | 5 | 0.09 |
-| deletion_order | 33 | 1.00 |
-| blind_spots | 3 | 0.26 |
-| holders | 12 | 0.45 |
-| search | 4 | 0.10 |
-| verify | 1 | 0.31 |
-| suspected_copies | 5 | 1.16 |
-| subjects | 12 | 0.10 |
+| retention_blocks | 5 | 0.18 |
+| deletion_order | 33 | 1.28 |
+| blind_spots | 3 | 0.16 |
+| holders | 12 | 0.52 |
+| search | 4 | 0.09 |
+| verify | 1 | 0.40 |
+| suspected_copies | 5 | 1.06 |
+| subjects | 12 | 0.05 |
 
 Timings are for a 225-node / 523-relationship store on one laptop. They show the queries are interactive at this size;
 they are not a scaling claim. The browser runs the same files in Relate WASM and shows its own timings live.
@@ -107,9 +108,9 @@ The planted orphans always belong to that graph's featured subject.
 
 | Subjects | Nodes | Relationships | Record-only finds | Graph finds | Planted orphans found | False positives | trace ms | deletion_order ms | suspected_copies ms | verify ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 2.36 | 1.86 | 1.30 | 0.59 |
-| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 2.43 | 1.79 | 2.10 | 0.62 |
-| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 2.68 | 1.81 | 2.52 | 0.77 |
+| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 2.54 | 1.67 | 1.55 | 0.69 |
+| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 2.58 | 1.61 | 2.23 | 0.70 |
+| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 2.67 | 1.83 | 2.31 | 0.71 |
 
 These are the only sizes measured. They show per-request queries stay interactive as the graph grows 7x; they say nothing about
 millions of subjects or about stores other than Relate's single-file mode.

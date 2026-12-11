@@ -38,6 +38,8 @@ Forget Me For Real models that lineage as a graph and answers the officer's ques
 - **What would a record-only delete miss?** Across 12 patients, deleting the records alone reaches **72 of 182** personal-data objects and leaves **all 110** derived copies orphaned. A re-trace afterwards sees **0 paths**, so the job looks done when it isn't ([results](docs/results.md)).
 - **What can't I just delete?** Shared retrieval chunks that also hold another patient's text need **redaction, not deletion**. Records under a retention law are **restricted, not erased** (GDPR Art. 17(3)(b)).
 - **In what order?** Stop the readers, purge copies deepest-first, erase or restrict sources, then verify each store.
+- **Who must be told?** GDPR Art. 19 makes the controller notify every recipient the data was disclosed to. The graph lists each third-party store that holds the subject's data (the payer), with the path that proves it, and generates a draft notice per recipient you can download as text.
+- **By when?** Each request carries a `receivedOn` date. The plan header shows the Art. 12(3) due date (one month from receipt, extendable by two months) and the days left, plus a note on the DPDP equivalent.
 - **What can't the graph see?** Services that read a store but have no lineage edge get flagged as **blind spots**.
 - **Did it work?** Simulate the plan inside a Relate transaction and re-trace: **0 erasable paths left, 6 restricted** (the 5 retained records are held in 6 stores, because claims sit both in the billing system and with the payer). Then roll it back.
 
@@ -66,7 +68,7 @@ One committed Relate file sits in the middle and every client reads it with the 
 | 13 | CI on Ubuntu and Windows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`test/`](test) |
 | 14 | Real lineage (dbt manifest, Marquez OpenLineage events), pinned and committed | `npm run fetch-real-lineage` → [`scripts/fetch-real-lineage.mjs`](scripts/fetch-real-lineage.mjs), [`data/samples/`](data/samples), [`lib/dbt.js`](lib/dbt.js), [`lib/openlineage.js`](lib/openlineage.js) |
 
-The erasure plan ([`cypher/deletion_order.cypher`](cypher/deletion_order.cypher)) runs in four phases: **A** stop the readers, **B** purge copies deepest-first (shared chunks are redacted and re-embedded), **C** erase the sources or restrict those under retention, **D** verify each store. Every action is *proposed*; nothing in this repo deletes real data.
+The erasure plan ([`cypher/deletion_order.cypher`](cypher/deletion_order.cypher)) runs in four phases: **A** stop the readers, **B** purge copies deepest-first (shared chunks are redacted and re-embedded), **C** erase the sources or restrict those under retention, **D** verify each store. Two more phases are added from other queries: **E** investigate suspected copies, **F** notify third-party recipients (GDPR Art. 19, [`cypher/recipient_notices.cypher`](cypher/recipient_notices.cypher)). Every action is *proposed*; nothing in this repo deletes real data.
 
 ## How it uses Relate
 
@@ -118,6 +120,8 @@ scores recall and false positives across every subject (see [docs/results.md](do
 | `blind_spots` | readers of a store with no lineage edge | `NOT EXISTS {}` subquery |
 | `suspected_copies` | objects that mention the subject but no lineage path reaches | `SEARCH … FULLTEXT INDEX` + `SEARCH … VECTOR INDEX` fused in `CALL () { … UNION ALL … }`, `NOT EXISTS {}` |
 | `holders` | reverse lookup: which subjects a store still holds | `->*` |
+| `recipient_notices` | third-party stores holding the subject's data (GDPR Art. 19), with the proof path | quantified path pattern, `nodes(p)` list comprehension |
+| `erasure_request` | the request's Art. 12(3) due date and days left | `date()` + `duration({months: 1})`, `duration.inDays` |
 | `search` | full-text search over every record and copy | `SEARCH … FULLTEXT INDEX` (BM25) |
 | `simulate_erasure` | apply the plan (writes; disposable copies only) | multi-statement, `DETACH DELETE` |
 | `verify` | erasable vs restricted paths left | conditional `count` |
@@ -241,7 +245,7 @@ it opens the same store read-only with embedded Relate and exposes three tools, 
 | Tool | Query | Answers |
 | --- | --- | --- |
 | `can_store(subject, target_store)` | `can_store` | `deny` while the subject has a pending `(:ErasureRequest)` or the store is not in the graph; else `allow` |
-| `erasure_plan(subject)` | `deletion_order` + `suspected_copies` | the ordered, proposed plan plus suspected copies to investigate |
+| `erasure_plan(subject)` | `deletion_order` + `suspected_copies` + `recipient_notices` | the ordered, proposed plan, suspected copies to investigate, and the third-party recipients to notify |
 | `who_holds(store)` | `holders` | which subjects a store still holds |
 
 ```bash
@@ -378,10 +382,11 @@ From [docs/results.md](docs/results.md) (`npm run benchmark`, 12 Synthea subject
 | Shared-chunk conflicts caught (would damage another patient) | 0 | 2 |
 | Retention blocks found (restrict, don't erase) | 0 | 60 |
 | Blind-spot readers flagged (read a store, no lineage) | 0 | 36 |
+| Third-party recipients to notify under GDPR Art. 19 (with a proof path) | 0 | 12 |
 
 Unmodeled copies (5 planted, no lineage edge): record-only 0/5, lineage trace 0/5, similarity search (`suspected_copies`) 5/5, 0 false positives across all 12 subjects.
 
-Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 3.1 ms, `deletion_order` 1.0 ms, `suspected_copies` 1.2 ms, `verify` 0.3 ms, `search` 0.1 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
+Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 4.0 ms, `deletion_order` 1.3 ms, `suspected_copies` 1.1 ms, `verify` 0.4 ms, `search` 0.1 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
 <!-- benchmark:end -->
 
 After the simulated plan, each patient keeps 6 paths under restriction: 5 retained records held in 6 record-store copies (claims sit in both the billing system and the payer). The app spells this out next to the simulation result.
@@ -396,7 +401,7 @@ After the simulated plan, each patient keeps 6 paths under restriction: 5 retain
 
 ## Limitations
 
-A lineage graph only knows what was modeled. `suspected_copies` can flag unmodeled copies by content, but only in stores loaded into the graph, with a **toy embedding** (character trigrams: spelling, not meaning) and a **hand-set threshold** tuned on **5 planted, synthetic orphans**, so 5/5 shows the query works on this model, not real-world recall. It cannot see third-party backups or logs, or decide whether trained model weights need remediation (training rows are marked *review*). Scaling was measured only at 12, 50 and 100 subjects (100 is the most the public Synthea sample yields after the demo's filter). The OpenLineage importer maps stores by namespace host and ids by name segment; a real catalog needs a mapping table. The real-metadata datasets prove the lineage edges are real, not that the per-customer expansion is: the manifest and RunEvents say which tables feed which, not which rows (a filter or join may keep a customer out of a model), so a model downstream of a customer's source is assumed to hold their rows. Personal-data columns are found by name, tag or "PII" in the description, so a business `address` is flagged too. `jaffle_shop` declares no exposures, so no consuming service appears there; there is no retention rule, shared chunk or planted copy in either real dataset. The agent guard is advisory: it only helps if the agent calls it. "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
+Not legal advice: it only checks the modeled lineage. The Art. 12(3) and Art. 19 features show the due date and the recipients the graph knows about; they do not decide whether a duty applies, whether an exemption (Art. 17(3), Art. 19 "disproportionate effort") fits, or whether a recipient was missed. Each subject has one modeled payer, and the notices are drafts that nothing sends. A lineage graph only knows what was modeled. `suspected_copies` can flag unmodeled copies by content, but only in stores loaded into the graph, with a **toy embedding** (character trigrams: spelling, not meaning) and a **hand-set threshold** tuned on **5 planted, synthetic orphans**, so 5/5 shows the query works on this model, not real-world recall. It cannot see third-party backups or logs, or decide whether trained model weights need remediation (training rows are marked *review*). Scaling was measured only at 12, 50 and 100 subjects (100 is the most the public Synthea sample yields after the demo's filter). The OpenLineage importer maps stores by namespace host and ids by name segment; a real catalog needs a mapping table. The real-metadata datasets prove the lineage edges are real, not that the per-customer expansion is: the manifest and RunEvents say which tables feed which, not which rows (a filter or join may keep a customer out of a model), so a model downstream of a customer's source is assumed to hold their rows. Personal-data columns are found by name, tag or "PII" in the description, so a business `address` is flagged too. `jaffle_shop` declares no exposures, so no consuming service appears there; there is no retention rule, shared chunk or planted copy in either real dataset. The agent guard is advisory: it only helps if the agent calls it. "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
 
 ## Disclosure
 

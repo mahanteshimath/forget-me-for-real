@@ -74,6 +74,7 @@ Pick one of 12 synthetic patients. Forget Me For Real answers the questions a pr
 - **What can't the graph see?** Services that read a store with no lineage edge behind them are flagged as **blind spots**. The graph says honestly that it doesn't know what's in there.
 - **What did nobody model?** *Suspected copies* searches every object's text by full-text and a toy local embedding for the patient's name, birth date, town and conditions, and flags matches no lineage path reaches (a notebook CSV, a cached chatbot transcript, a CRM note...). They enter the plan as *Investigate and link or purge*: suspicions, not proof.
 - **In what order?** A safe deletion order: stop the readers first, purge copies deepest-first, erase or restrict the sources, then verify each store.
+- **Who must be told, and by when?** GDPR Art. 19 requires telling every recipient the data was disclosed to. The plan lists each third-party store holding the patient's data (the payer) with the path that proves it, and generates a draft notice per recipient, downloadable as text. Each request carries a `receivedOn` date, and the plan header shows the Art. 12(3) due date, the days left, and a note on the DPDP equivalent.
 - **Did it work?** *Simulate erasure* runs the plan inside a Relate transaction in the browser, re-runs the trace (**0 erasable paths remaining, 6 kept under restriction**), shows each row moving from proposed to acknowledged to verified, and then rolls everything back.
 - **Export:** CSV for the spreadsheet people, JSON for systems, and a print view for the file.
 
@@ -92,7 +93,7 @@ The app never claims anything was actually deleted. Every action is a proposal, 
 
 **Relate features used:** single-file store, uniqueness constraint and property indexes, a full-text index and a vector index with `SEARCH` (fused in one query for suspected copies), quantified path patterns, `EXISTS`/`COUNT` subqueries, transactions with rollback (in WASM), `PROFILE`, the CLI, the MCP server, a Relate extension (`relate extension init` / `relate run`) for OpenLineage import, and `relate push --dry-run` to show the path from a local file to Neo4j Aura.
 
-All the queries live as 14 named `.cypher` files in `cypher/`: `trace`, `blast_radius`, `holders`, `shared_chunks`, `retention_blocks`, `deletion_order`, `blind_spots`, `suspected_copies`, `search`, `simulate_erasure`, `verify`, `subjects`, `can_store` and `import_openlineage`. The browser, Node, the benchmark, the CLI, the MCP examples and the agent guard all run the same files, so the README examples can't drift from what the app runs.
+All the queries live as 17 named `.cypher` files in `cypher/`: `trace`, `blast_radius`, `holders`, `shared_chunks`, `retention_blocks`, `deletion_order`, `blind_spots`, `suspected_copies`, `search`, `simulate_erasure`, `verify`, `subjects`, `can_store`, `import_openlineage`, `real_lineage_trace`, `recipient_notices` and `erasure_request`. The browser, Node, the benchmark, the CLI, the MCP examples and the agent guard all run the same files, so the README examples can't drift from what the app runs.
 
 ## How I built it
 
@@ -116,10 +117,11 @@ Measured on the committed store across 12 patients (`npm run benchmark`, [result
 | Shared-chunk conflicts caught (would damage another patient) | 0 | 2 |
 | Retention blocks found (restrict, don't erase) | 0 | 60 |
 | Blind-spot readers flagged (read a store, no lineage) | 0 | 36 |
+| Third-party recipients to notify under GDPR Art. 19 (with a proof path) | 0 | 12 |
 
 Unmodeled copies (5 planted, no lineage edge): record-only 0/5, lineage trace 0/5, similarity search (`suspected_copies`) 5/5, 0 false positives across all 12 subjects.
 
-Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 3.1 ms, `deletion_order` 1.0 ms, `suspected_copies` 1.2 ms, `verify` 0.3 ms, `search` 0.1 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
+Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 4.0 ms, `deletion_order` 1.3 ms, `suspected_copies` 1.1 ms, `verify` 0.4 ms, `search` 0.1 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
 <!-- benchmark:end -->
 
 The most important row is the third. After a record-only delete, re-running the trace finds **nothing**, because the orphaned copies no longer connect to the patient. The naive check passes while 110 copies remain. The graph plan removes copies before their sources, so verification means something.
@@ -166,7 +168,8 @@ The edges are the projects' own. What we add, and label as modeled, is which cus
 - Scaling was measured at 12, 50 and 100 subjects, the most the public Synthea sample yields after the demo's filter. Nothing larger was measured.
 - It cannot tell whether trained model weights need remediation. It can only point at the training set.
 - "0 erasable paths" means the **modeled plan** is complete, not that data is gone. Nothing in this demo deletes anything. The simulation is rolled back.
-- Retention periods are illustrative and aren't legal advice.
+- Retention periods are illustrative and aren't legal advice. The Art. 12(3) due date and the Art. 19 recipient list only reflect the modeled lineage (one payer per patient); they do not decide whether a duty or an exemption applies, and the notices are drafts that nothing sends.
+- On the real-metadata datasets the table-level edges come from the projects' own metadata, but which customer's rows reach which model is an assumption: a manifest says which tables feed which, not which rows. Personal-data columns are found by name, tag or "PII" in the description.
 - The derived copies are synthetic and modeled on top of synthetic Synthea patients. There is no real patient data.
 
 ## Accomplishments I'm proud of

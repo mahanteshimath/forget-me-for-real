@@ -6,6 +6,7 @@ import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "@relate/relate";
 import { foldPaths, seed } from "../lib/shared.js";
+import { groupRecipients } from "../lib/legal.js";
 import { jaffleGraph } from "../lib/dbt.js";
 import { marquezGraph } from "../lib/openlineage.js";
 import { SYNTHEA_ZIP, connectLineage, exportGraph, getLineage, getSubjects, run, syntheaLineage } from "../lib/lineage.js";
@@ -67,6 +68,7 @@ const unmodeled = { recordOnly: 0, trace: 0, similarity: new Set(), falsePositiv
       shared: new Set(shared.map((r) => r.id)).size,
       retention: run(conn, "retention_blocks", { subject: s.id }).rows.length,
       blind: run(conn, "blind_spots", { subject: s.id }).rows.length,
+      recipients: groupRecipients(run(conn, "recipient_notices", { subject: s.id }).rows).length,
       erasable: verify.erasablePaths,
       restricted: verify.restrictedPaths,
     });
@@ -247,6 +249,7 @@ so these numbers measure the method on this model, not any real hospital.
 | Shared-chunk conflicts caught (would damage another patient) | 0 | ${sum("shared")} |
 | Retention blocks found (restrict, don't erase) | 0 | ${sum("retention")} |
 | Blind-spot readers flagged (read a store, no lineage) | 0 | ${sum("blind")} |
+| Third-party recipients to notify under GDPR Art. 19 (with a proof path) | 0 | ${sum("recipients")} |
 
 ## Unmodeled copies (no lineage edge)
 
