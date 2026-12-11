@@ -36,7 +36,8 @@ const unmodeled = { recordOnly: 0, trace: 0, similarity: new Set(), falsePositiv
     const systems = nodes.filter((x) => x.kind === "store" || x.kind === "consumer");
     unmodeled.trace += nodes.filter((x) => plantedIds.includes(x.id)).length;
     for (const r of run(conn, "suspected_copies", { subject: s.id }).rows) {
-      if (plantedIds.includes(r.id)) unmodeled.similarity.add(r.id);
+      // Found only counts for the subject the orphan was planted for; the same text on anyone else is a false positive.
+      if (plantedIds.includes(r.id) && s.featured) unmodeled.similarity.add(r.id);
       else unmodeled.falsePositives.push(`${s.title}: ${r.title}`);
     }
 
@@ -61,6 +62,7 @@ const unmodeled = { recordOnly: 0, trace: 0, similarity: new Set(), falsePositiv
       records: records.length,
       copies: copies.length,
       systems: systems.length,
+      traced: nodes.length,
       naiveFound: records.length,
       naiveLeft,
       naiveTracePaths: naiveVerify.erasablePaths,
@@ -118,6 +120,7 @@ function realMetadata(graph) {
     totals.consumers += nodes.filter((n) => n.kind === "consumer").length;
   }
   const reached = kinds(featuredSubject.id);
+  const featuredTrace = getLineage(read, featuredSubject.id);
   // Independent check: walk the table-level edges in JS and compare with what the Cypher found.
   const recordIds = new Set(graph.relations.filter(([a, , t]) => a === featuredSubject.id && t === "HAS_RECORD").map(([, b]) => b));
   const homes = new Set(graph.entities.filter((e) => recordIds.has(e.id)).map((e) => e.dbtNode));
@@ -145,6 +148,8 @@ function realMetadata(graph) {
     reachedExposures: reached.filter((r) => r.kind === "consumer").length,
     reachedPersonal: models.filter((m) => m.personalColumns.length).length,
     naiveLeft, erasable, nodes: graph.entities.length, relationships: graph.relations.length,
+    traceObjects: featuredTrace.nodes.length - 1, traceLinks: featuredTrace.edges.length, traceRecords: featuredTrace.nodes.filter((n) => n.kind === "record").length,
+    planSteps: run(read, "deletion_order", { subject: featuredSubject.id }).rows.length,
   };
 }
 const real = { jaffle: realMetadata(jaffleGraph()), marquez: realMetadata(marquezGraph()) };
@@ -396,6 +401,95 @@ const summary = `${md.match(/\| \| Record-only delete[\s\S]*?\n\n/)[0]}Unmodeled
 
 Query medians for ${featured.title} on the ${graph.nodes}-node / ${graph.relationships}-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): ${["trace", "deletion_order", "suspected_copies", "verify", "search"].map(pick).join(", ")}. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
 `;
+// Phase D artifacts, generated here so every number matches results.md: the README "Results at a glance" table, the
+// devpost "New since submission" list and docs/judge-checklist.md.
+const fmt = (x) => x.toLocaleString("en-US");
+const featuredRow = rows.find((r) => r.subject === featured.title);
+const featuredTrace = getLineage(conn, featured.id);
+const featuredRecipients = groupRecipients(run(conn, "recipient_notices", { subject: featured.id }).rows);
+const featuredRequest = run(conn, "erasure_request", { subject: featured.id }).rows[0];
+const claimsKeep = run(conn, "retention_blocks", { subject: featured.id }).rows.find((r) => /^Claims/.test(r.record));
+const guardReason = run(conn, "can_store", { subject: featured.id, store: "vector-index" }).rows[0];
+const realObjects = (r) => r.records + r.copies;
+const downstream = (r) => r.reachedModels + r.reachedExposures;
+const pc = precisionStats;
+const glance = `| Evidence | Record-only delete | Forget Me (graph) |
+| --- | ---: | ---: |
+| **Synthetic hospital** (${subjects.length} Synthea patients, modeled copies): objects found | ${sum("naiveFound")} / ${totalObjects} (${pct(sum("naiveFound"), totalObjects)}) | **${sum("graphFound")} / ${totalObjects}** (${pct(sum("graphFound"), totalObjects)}) |
+| **Real dbt lineage** (jaffle_shop manifest, ${J.customers} customers): objects found | ${fmt(J.records)} / ${fmt(realObjects(J))} (${pct(J.records, realObjects(J))}) | **${fmt(realObjects(J))} / ${fmt(realObjects(J))}** (100%) |
+| Real dbt lineage: downstream models of one customer (${J.featured}) found | 0 of ${J.reachedModels} | **${J.reachedModels} of ${J.reachedModels}**, ${J.erasable} erasable paths left after the plan |
+| **Real OpenLineage** (Marquez events): downstream datasets and jobs of one customer found | 0 of ${downstream(M)} | **${downstream(M)} of ${downstream(M)}** |
+| **Suspected copies, planted** (${plantedIds.length} orphans, ${subjects.length} patients) | ${unmodeled.recordOnly} / ${plantedIds.length} (lineage trace ${unmodeled.trace} / ${plantedIds.length}) | **${found} / ${plantedIds.length}**, ${fps} false positives |
+${pc ? `| **Suspected copies at scale** (${fmt(pc.subjects)} generated Synthea subjects, ${fmt(pc.planted)} planted orphans) | not found | planted recall **${(100 * pc.tp / pc.planted).toFixed(1)}%**; ${fmt(pc.fp)} false positives from shared surnames (precision ${(100 * pc.tp / (pc.tp + pc.fp)).toFixed(1)}%), ${fmt(pc.withFp)} subjects (${(100 * pc.withFp / pc.subjects).toFixed(1)}%) affected |\n` : ""}| **GDPR Art. 19 recipients** (${subjects.length} patients) | none identified | **${sum("recipients")}** found, each with a proof path and a draft notice |
+
+Generated by \`npm run benchmark\`; method, limits and per-subject rows in [docs/results.md](docs/results.md). Real = lineage edges from dbt and Marquez metadata; planted = our five stray-copy templates; modeled = the hospital's copies and the per-customer expansion of the real edges.
+`;
+const newSince = `- **Lineage from real public metadata.** The same trace, record-only comparison, blast radius and plan now run on dbt-labs' \`jaffle_shop\` manifest (pinned commit, Apache-2.0) via a **Dataset** toggle, and the benchmark also reads Marquez's OpenLineage seed events. From one customer's source rows the graph reaches ${J.reachedModels} downstream models, all of which a source-only delete misses; across ${J.customers} customers it finds ${fmt(realObjects(J))} of ${fmt(realObjects(J))} objects against ${fmt(J.records)} for record-only. The OpenLineage importer now merges START and COMPLETE events per run, as real emitters send them.
+- **Legal duties as graph features.** GDPR Art. 19 recipients: the plan lists each third-party store holding the data (${sum("recipients")} recipients across ${subjects.length} patients) with the path that proves it, and downloads a draft notice per recipient. The plan header shows the Art. 12(3) due date and the days left, with a DPDP note.
+${pc ? `- **Precision on a larger population.** A generated Synthea run (v4.0.0, seed 42) gives ${fmt(pc.subjects)} subjects. With five orphans planted for every subject, \`suspected_copies\` reached ${(100 * pc.tp / pc.planted).toFixed(1)}% planted recall and ${(100 * pc.tp / (pc.tp + pc.fp)).toFixed(1)}% precision; the false positives (${fmt(pc.fp)}, ${fmt(pc.withFp)} subjects) come from shared surnames plus a shared town or condition. The 12-subject store is unchanged.\n` : ""}- **Proof in seconds.** A "Results at a glance" table at the top of the README and \`docs/judge-checklist.md\`, which maps each judging criterion to one command or click with its expected output. All numbers are generated by \`npm run benchmark\`.
+`;
+const checklist = `# Judge checklist
+
+Generated by \`npm run benchmark\`, so every number here matches [results.md](results.md). Each row maps a judging criterion of the Relate by Neo4j Hackathon to one command or click and says what you should see.
+No install: the [live demo](https://main.d1aovixihymb86.amplifyapp.com/). Local: \`git clone https://github.com/mahanteshimath/forget-me-for-real && cd forget-me-for-real && npm install && npm run dev\` (Node 20.19+ or 22.12+; no key, server or download). The commands below assume the repo root; \`relate\` is the [Relate CLI](https://relatedb.ai/docs).
+
+## Submission requirements
+
+| Requirement | Do this | Expect |
+| --- | --- | --- |
+| Clone, run, see the graph without asking questions | \`npm install && npm run dev\`, open the printed URL | The lineage map for ${featured.title} (${featuredTrace.nodes.length - 1} objects, ${featuredTrace.edges.length} links) with no other setup |
+| Persistent Relate store | \`relate query -d data/forget-me-demo.rl --read-only "MATCH (n:Entity) RETURN count(n) AS nodes"\` | \`${graph.nodes}\` |
+| Relate actually running | In the app open **View the Cypher**, pick \`trace\`, press **PROFILE this query in the browser** | An operator tree with rows and timings, produced by Relate WASM in your tab |
+| 1-2 minute demo video | https://youtu.be/ohNtJsmpNi8 | The walkthrough |
+
+## Creativity (10)
+
+| Idea | Do this | Expect |
+| --- | --- | --- |
+| Show what a normal delete misses | Click **Record-only delete** | "Deleting from the patient record reaches ${featuredRow.records} of ${featuredTrace.nodes.length - 1} objects. The ${featuredTrace.nodes.length - 1 - featuredRow.records} greyed out are missed." |
+| Find copies nobody modeled | Scroll to **Suspected copies (no lineage)** | ${run(conn, "suspected_copies", { subject: featured.id }).rows.length} objects, each with a "Why suspected" line (full-text plus a toy local embedding; suspicions, not proof) |
+| An AI agent that must ask before it writes | \`npm test\` runs the guard; \`npm run mcp:guard\` serves it | \`can_store\` returns \`deny\`: "${guardReason.reason.split(":")[0]}" |
+
+## Relate and connected context (30)
+
+| Feature | Do this | Expect |
+| --- | --- | --- |
+| Multi-hop traversal (quantified path patterns) | \`Get-Content cypher/trace.cypher \\| relate query -d data/forget-me-demo.rl --read-only --param subject=${featured.id}\` (bash: \`< cypher/trace.cypher\`) | ${featuredTrace.paths} rows (paths), the same count as **Paths walked** in the app |
+| Full-text and vector search fused | Same, with \`cypher/suspected_copies.cypher\` | ${run(conn, "suspected_copies", { subject: featured.id }).rows.length} rows |
+| Transactions with rollback | Click **Simulate erasure in this tab**, then **Reset (roll back)** | "${featuredRow.erasable} erasable paths remaining · ${featuredRow.restricted} paths kept under restriction", then the original graph returns |
+| Real connected context, not our model | Switch **Dataset** to *jaffle_shop (real dbt lineage)* | "The trace reaches ${J.traceObjects} objects over ${J.traceLinks} links" for ${J.featured}; ${J.planSteps} plan steps; the **Real metadata** panel names the repo, commit and license |
+| One graph for browser, CLI, MCP and CI | \`relate serve --mcp stdio --database data/forget-me-demo.rl --read-only\` | The same named queries in \`cypher/\` that the app runs |
+
+## Functionality and completeness (25)
+
+| Check | Do this | Expect |
+| --- | --- | --- |
+| Tests (offline) | \`npm test\` | All tests pass |
+| Store build and self-check | \`npm run fetch-data && npm run build-demo\` | "Lineage self-check passed: ${subjects.length} Synthea subjects, ${sum("traced")} traced nodes, featured ${featured.title}." (this rewrites \`data/forget-me-demo.rl\` locally; restore it with \`git checkout data/forget-me-demo.rl\`) |
+| Benchmark with thresholds | \`npm run benchmark\` | Headline: ${sum("graphFound")} / ${totalObjects} found by the graph vs ${sum("naiveFound")} / ${totalObjects} record-only; **Real metadata** table; exits non-zero if planted recall < ${plantedIds.length}/${plantedIds.length} or false positives > 1 |
+| Production build | \`npm run build\` | \`dist/\` containing \`api/graph.json\` and \`api/graph-jaffle.json\` |
+| CI on Ubuntu and Windows | The badge at the top of the README | Green: fetch, self-check, benchmark, tests, build |
+
+## Usefulness (20)
+
+| Question a privacy officer asks | Do this | Expect |
+| --- | --- | --- |
+| In what order, and why? | Scroll to **Dry-run erasure plan** | Phases 1 to 6 (stop readers, purge copies, erase or restrict sources, verify, investigate, notify recipients); every row has its graph path as the reason; CSV, JSON and print export |
+| Who must be told (GDPR Art. 19)? | In the plan, press **Download notice (.txt)** | A draft to ${featuredRecipients[0].recipient} with the proof path "${featuredRecipients[0].objects[0].path.join(" -> ")}"${claimsKeep ? ` and a request to restrict processing until ${claimsKeep.keepUntil}` : ""} |
+| By when (Art. 12(3))? | Look at the plan header | "received ${featuredRequest.receivedOn} · due ${featuredRequest.dueOn}" and the days left today, plus a DPDP note |
+| Is it done? | **Simulate erasure**, read the result | ${featuredRow.erasable} erasable paths left; the ${featuredRow.restricted} kept paths are retained records, restricted not erased |
+| Does it work on lineage nobody here wrote? | Dataset: *jaffle_shop*, then **Record-only delete** | "Deleting from the customer record reaches ${J.traceRecords} of ${J.traceObjects} objects. The ${J.traceObjects - J.traceRecords} greyed out are missed." |
+
+## Documentation and reproducibility (15)
+
+| Check | Do this | Expect |
+| --- | --- | --- |
+| One-table proof | Top of the README | **Results at a glance** |
+| Where every input comes from | Open [data/samples/SOURCES.md](../data/samples/SOURCES.md) | Repo, pinned commit, license and exact commands for Synthea, jaffle_shop, Marquez |
+| Reproduce the real lineage | \`npm run fetch-real-lineage\` (add \`-- --parse\` with dbt-duckdb to regenerate the manifest) | Re-downloads the pinned seeds and events; no network is needed otherwise |
+| Reproduce every number | \`npm run benchmark\` | Rewrites results.md, the README and devpost blocks, and this file |
+| What is real, modeled, synthetic | README **Where the data lives** and **Limitations** | Plain statements, including that nothing here deletes real data and that it is not legal advice |
+`;
 for (const file of ["README.md", "docs/devpost.md"]) {
   const text = readFileSync(file, "utf8");
   const inject = (s, name, body) => s.replace(new RegExp(`(<!-- ${name}:start -->)[\\s\\S]*?(<!-- ${name}:end -->)`), `$1\n${body}$2`);
@@ -403,6 +497,10 @@ for (const file of ["README.md", "docs/devpost.md"]) {
   if (next === text && !text.includes(summary)) throw new Error(`${file}: missing <!-- benchmark:start/end --> markers`);
   next = inject(next, "real", `${realTable}\n${realNote}\n`);
   if (!next.includes(realTable)) throw new Error(`${file}: missing <!-- real:start/end --> markers`);
+  const own = file === "README.md" ? ["glance", glance] : ["new", newSince];
+  next = inject(next, own[0], own[1]);
+  if (!next.includes(own[1])) throw new Error(`${file}: missing <!-- ${own[0]}:start/end --> markers`);
   writeFileSync(file, next);
 }
+writeFileSync("docs/judge-checklist.md", checklist);
 console.log(md.split("## Per subject")[0]);

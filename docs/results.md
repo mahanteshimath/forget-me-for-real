@@ -83,17 +83,17 @@ are built in memory by `cypher/real_lineage_trace.cypher` and the existing plan 
 
 | Query (cypher/*.cypher) | Rows | Median ms |
 | --- | ---: | ---: |
-| trace | 53 | 3.23 |
-| blast_radius | 2 | 0.11 |
-| shared_chunks | 1 | 0.32 |
-| retention_blocks | 5 | 0.20 |
-| deletion_order | 33 | 1.77 |
-| blind_spots | 3 | 0.31 |
-| holders | 12 | 1.04 |
-| search | 4 | 0.24 |
-| verify | 1 | 0.53 |
-| suspected_copies | 5 | 1.91 |
-| subjects | 12 | 0.05 |
+| trace | 53 | 3.28 |
+| blast_radius | 2 | 0.12 |
+| shared_chunks | 1 | 0.36 |
+| retention_blocks | 5 | 0.15 |
+| deletion_order | 33 | 1.07 |
+| blind_spots | 3 | 0.14 |
+| holders | 12 | 0.44 |
+| search | 4 | 0.10 |
+| verify | 1 | 0.33 |
+| suspected_copies | 5 | 1.11 |
+| subjects | 12 | 0.06 |
 
 Timings are for a 225-node / 523-relationship store on one laptop. They show the queries are interactive at this size;
 they are not a scaling claim. The browser runs the same files in Relate WASM and shows its own timings live.
@@ -109,10 +109,10 @@ The planted orphans always belong to that graph's featured subject, so "false po
 
 | Subjects | Nodes | Relationships | Record-only finds | Graph finds | Planted orphans found | False positives | trace ms | deletion_order ms | suspected_copies ms | verify ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 3.02 | 2.26 | 1.99 | 0.83 |
-| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 3.24 | 2.08 | 2.69 | 0.86 |
-| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 3.47 | 2.46 | 3.24 | 1.00 |
-| 949 | 14138 | 37920 | 4651 / 14446 (32%) | 14446 / 14446 | 5 / 5 | 17 | 3.32 | 2.22 | 3.53 | 0.89 |
+| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 3.32 | 2.06 | 1.65 | 0.81 |
+| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 2.46 | 1.71 | 2.28 | 0.66 |
+| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 3.67 | 2.22 | 3.14 | 0.99 |
+| 949 | 14138 | 37920 | 4651 / 14446 (32%) | 14446 / 14446 | 5 / 5 | 17 | 3.29 | 2.23 | 3.58 | 0.93 |
 
 These are the only sizes measured. They show per-request queries stay interactive as the graph grows 63x; they say nothing about
 millions of subjects or about stores other than Relate's single-file mode.
@@ -135,12 +135,12 @@ names, towns, birth dates and conditions, so name collisions are not hand-picked
 | Pairs of subjects with the same first and last name | 0 |
 | False positives by cause | same last name + a shared condition: 245; same last name + same town: 52 |
 | Own orphans not returned, by template | chat-transcript: 108; crm-note: 14; support-ticket: 43; notebook-csv: 8 |
-| `suspected_copies` per subject | median 4.2 ms, max 156 ms |
+| `suspected_copies` per subject | median 3.4 ms, max 115 ms |
 
 The gate (last name plus one other identifier) lets a shared surname through when the two people also share a town, a birth date or a condition from their top three; the split is in the table.
 They are suspicions to investigate, never proof. An untested way to tighten it: also require the first name or the birth date. The committed 12-subject store and its thresholds were not changed.
 Not a claim about other populations or real stray-copy wording.
-<!-- stats:{"subjects":949,"planted":4745,"tp":4572,"fp":297,"withFp":124,"cause":{"same last name + same town":52,"same last name + a shared condition":245},"missedBy":{"chat-transcript":108,"crm-note":14,"support-ticket":43,"notebook-csv":8},"sharingLast":772,"sharingLastWithFp":123,"fullNameCollisions":0,"medianMs":4.2,"maxMs":156,"nodes":18878,"patients":1129} -->
+<!-- stats:{"subjects":949,"planted":4745,"tp":4572,"fp":297,"withFp":124,"cause":{"same last name + same town":52,"same last name + a shared condition":245},"missedBy":{"chat-transcript":108,"crm-note":14,"support-ticket":43,"notebook-csv":8},"sharingLast":772,"sharingLastWithFp":123,"fullNameCollisions":0,"medianMs":3.4,"maxMs":115,"nodes":18878,"patients":1129} -->
 
 ## Limits
 
