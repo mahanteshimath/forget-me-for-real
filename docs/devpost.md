@@ -18,7 +18,7 @@ Delete my data: Forget Me finds the 110 copies your patient database doesn't kno
 
 ## Built with (tech tags)
 
-relate, cypher, neo4j, webassembly, graph-database, embedded-database, mcp, model-context-protocol, javascript, node.js, react, react-flow, dagre, vite, synthea, gdpr, dpdp, privacy-engineering, data-lineage, openlineage, full-text-search, vector-search, healthcare, aws-amplify, github-actions, playwright
+relate, cypher, neo4j, webassembly, graph-database, embedded-database, mcp, model-context-protocol, javascript, node.js, react, react-flow, dagre, vite, synthea, gdpr, dpdp, privacy-engineering, data-lineage, openlineage, dbt, marquez, full-text-search, vector-search, healthcare, aws-amplify, github-actions, playwright
 
 ## Screenshots (upload in this order, with captions)
 
@@ -119,10 +119,38 @@ Measured on the committed store across 12 patients (`npm run benchmark`, [result
 
 Unmodeled copies (5 planted, no lineage edge): record-only 0/5, lineage trace 0/5, similarity search (`suspected_copies`) 5/5, 0 false positives across all 12 subjects.
 
-Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 8.6 ms, `deletion_order` 3.9 ms, `suspected_copies` 4.3 ms, `verify` 1.2 ms, `search` 0.5 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
+Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 3.1 ms, `deletion_order` 1.0 ms, `suspected_copies` 1.2 ms, `verify` 0.3 ms, `search` 0.1 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
 <!-- benchmark:end -->
 
 The most important row is the third. After a record-only delete, re-running the trace finds **nothing**, because the orphaned copies no longer connect to the patient. The naive check passes while 110 copies remain. The graph plan removes copies before their sources, so verification means something.
+
+### Real metadata (not hand-modeled)
+
+The same questions, on lineage nobody here wrote: the `manifest.json` that `dbt parse` writes for dbt-labs' public `jaffle_shop_duckdb` sample (with the `catalog.json` from `dbt docs generate`), and Marquez's seed OpenLineage RunEvents. Both are Apache-2.0, pinned to a commit, and listed with the exact commands in `data/samples/SOURCES.md`. The block below is written by the benchmark. In the app, switch **Dataset** to *jaffle_shop (real dbt lineage)*.
+
+<!-- real:start -->
+| | jaffle_shop (dbt manifest) | Marquez food_delivery (OpenLineage events) |
+| --- | ---: | ---: |
+| Source | [dbt-labs/jaffle_shop_duckdb](https://github.com/dbt-labs/jaffle_shop_duckdb/tree/20cc904370818ceab08cf19f8fd196e9e81def88) @ `20cc904`, Apache-2.0 | [MarquezProject/marquez](https://github.com/MarquezProject/marquez/tree/180f37b22387146187af1ef0279e3ee1d1ccd789) @ `180f37b`, Apache-2.0 |
+| Models / datasets built by a job | 5 (2 tables, 3 views) | 5 |
+| Source tables (seeds, or datasets no job feeds) | 3 | 8 |
+| Lineage edges imported | 8 lineage + 8 `STORED_IN` | 13 lineage + 13 `STORED_IN` |
+| Exposures / jobs that only read | 0 | 1 |
+| Personal-data columns detected (name, tag or "PII" in the description) | 6 direct + 5 linkable | 16 direct + 4 linkable |
+| Downstream models reached from one customer's source rows | 5 (2 tables, 3 views) for Michael P. | 4 (4 tables, 0 views) for the synthetic customer |
+| Exposures / jobs reached | 0 | 1 |
+| Reached models that carry a personal-data column | 4 of 5 | 3 of 4 |
+| A source-only delete misses (that customer) | 5 of 5 | 4 of 4 |
+| All 100 customers: copies left after a source-only delete | 386 of 386 | 4 of 4 (1 customer) |
+| After the graph plan: copies left, erasable paths | 0, 0 | 0, 0 |
+
+The edges are the projects' own metadata: dbt's `depends_on` and Marquez's RunEvent inputs and outputs, read by `lib/dbt.js` and `lib/openlineage.js`.
+What we add: which customer's rows sit in which source table (jaffle_shop: the seed CSVs' own `user_id` and `order_id` keys; Marquez: one synthetic customer in `public.customers`)
+and the assumption that every model reading that source holds the customer's rows. Graphs (714 nodes / 1409 relationships for jaffle_shop, 8 / 12 for Marquez)
+are built in memory by `cypher/real_lineage_trace.cypher` and the existing plan queries; no store file is written.
+<!-- real:end -->
+
+The edges are the projects' own. What we add, and label as modeled, is which customer's rows sit in which source table and the assumption that every model reading that source holds those rows.
 
 ## Challenges
 

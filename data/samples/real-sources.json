@@ -1,0 +1,16 @@
+{
+  "jaffle_shop": {
+    "repo": "dbt-labs/jaffle_shop_duckdb",
+    "commit": "20cc904370818ceab08cf19f8fd196e9e81def88",
+    "license": "Apache-2.0",
+    "files": ["seeds/raw_customers.csv", "seeds/raw_orders.csv", "seeds/raw_payments.csv"],
+    "dbt": "dbt-core 1.12.8, dbt-duckdb 1.11.1",
+    "commands": ["dbt parse --profiles-dir .", "dbt seed --profiles-dir .", "dbt run --profiles-dir .", "dbt docs generate --profiles-dir ."]
+  },
+  "marquez": {
+    "repo": "MarquezProject/marquez",
+    "commit": "180f37b22387146187af1ef0279e3ee1d1ccd789",
+    "license": "Apache-2.0",
+    "file": "docker/metadata.template.json"
+  }
+}

@@ -17,7 +17,7 @@
 
 **[Live demo](https://main.d1aovixihymb86.amplifyapp.com/)** · **[Video](https://youtu.be/ohNtJsmpNi8)** · [Results](docs/results.md) · [Architecture](#architecture) · Built for the Relate by Neo4j Hackathon (not affiliated with or endorsed by Neo4j).
 
-**Contents:** [Try it in 60 seconds](#for-judges-try-it-in-60-seconds) · [Use case](#use-case) · [Architecture](#architecture) · [How it uses Relate](#how-it-uses-relate) · [Setup and run](#setup-and-run) · [Results](#results) · [Where the data lives](#where-the-data-lives) · [Limitations](#limitations) · [Disclosure](#disclosure)
+**Contents:** [Try it in 60 seconds](#for-judges-try-it-in-60-seconds) · [Use case](#use-case) · [Architecture](#architecture) · [How it uses Relate](#how-it-uses-relate) · [Setup and run](#setup-and-run) · [Real metadata](#real-metadata-dbt-and-openlineage) · [Results](#results) · [Where the data lives](#where-the-data-lives) · [Limitations](#limitations) · [Disclosure](#disclosure)
 
 ## For judges: try it in 60 seconds
 
@@ -26,6 +26,7 @@
 3. Click the **RAG vector index** node for its blast radius, then **Simulate erasure** and **Reset**.
 4. **Locally:** `git clone https://github.com/mahanteshimath/forget-me-for-real && cd forget-me-for-real && npm install && npm run dev`. The store `data/forget-me-demo.rl` is committed, so no download, server or API key is needed. Or click **Open in GitHub Codespaces** above; it runs `npm install` and forwards port 5173.
 5. **Guided:** click **Take the 60-second tour** (or open [`?tour=1`](https://main.d1aovixihymb86.amplifyapp.com/?tour=1)). Five steps, arrow keys to move, Esc to skip. Every view is a shareable link: `?subject=<id>&view=graph|record-only&focus=<nodeId>&tour=1`, e.g. [the vector index blast radius in record-only view](https://main.d1aovixihymb86.amplifyapp.com/?subject=subject-43dbb5e5&view=record-only&focus=vector-index).
+6. **Real lineage:** switch **Dataset** to *jaffle_shop (real dbt lineage)* ([direct link](https://main.d1aovixihymb86.amplifyapp.com/?dataset=jaffle)). The graph comes from a real dbt manifest, and the same trace, record-only comparison, blast radius and plan run on it. See [Real metadata](#real-metadata-dbt-and-openlineage).
 
 ## Use case
 
@@ -63,6 +64,7 @@ One committed Relate file sits in the middle and every client reads it with the 
 | 11 | OpenLineage import, temp copies or your own `.rl` | [`scripts/import-openlineage.mjs`](scripts/import-openlineage.mjs), [`lib/openlineage.js`](lib/openlineage.js), [`extensions/openlineage-to-lineage/`](extensions/openlineage-to-lineage) |
 | 12 | Benchmark: record-only vs graph trace | [`scripts/benchmark-lineage.mjs`](scripts/benchmark-lineage.mjs) → [`docs/results.md`](docs/results.md) |
 | 13 | CI on Ubuntu and Windows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`test/`](test) |
+| 14 | Real lineage (dbt manifest, Marquez OpenLineage events), pinned and committed | `npm run fetch-real-lineage` → [`scripts/fetch-real-lineage.mjs`](scripts/fetch-real-lineage.mjs), [`data/samples/`](data/samples), [`lib/dbt.js`](lib/dbt.js), [`lib/openlineage.js`](lib/openlineage.js) |
 
 The erasure plan ([`cypher/deletion_order.cypher`](cypher/deletion_order.cypher)) runs in four phases: **A** stop the readers, **B** purge copies deepest-first (shared chunks are redacted and re-embedded), **C** erase the sources or restrict those under retention, **D** verify each store. Every action is *proposed*; nothing in this repo deletes real data.
 
@@ -121,6 +123,7 @@ scores recall and false positives across every subject (see [docs/results.md](do
 | `verify` | erasable vs restricted paths left | conditional `count` |
 | `can_store` | may an agent write this subject's data to this store? | `OPTIONAL MATCH` on `(:ErasureRequest {status:'pending'})` |
 | `import_openlineage` | write OpenLineage RunEvents as lineage (writes; temp copies only) | `UNWIND` + `MERGE … ON CREATE SET`, conditional labels via `FOREACH` |
+| `real_lineage_trace` | every model and exposure downstream of one subject's source rows (real dbt / OpenLineage graphs) | `->+` with `min(length(p))` |
 
 In the app, open **View the Cypher** to see each file and press **PROFILE** to see Relate's operator tree with rows and timings.
 
@@ -139,6 +142,7 @@ That's it. Optional:
 npm run benchmark  # record-only vs graph for all 12 subjects + scaling at 12/50/100; writes docs/results.md and the Results blocks in README/devpost
 npm run build      # static site in dist/ (graph snapshot + WASM), as deployed to AWS Amplify
 npm run fetch-data # download the public Synthea CSV sample to data/raw/
+npm run fetch-real-lineage # re-download the pinned jaffle_shop seeds and Marquez events into data/samples/ (add `-- --parse` with dbt-duckdb installed to regenerate manifest.json and catalog.json)
 npm run build-demo # rebuild data/forget-me-demo.rl from it and run the self-check (SUBJECTS=n to change the subject count, max 100; the committed store uses 12)
 npm test           # node:test: agent guard decisions, OpenLineage import
 ```
@@ -325,6 +329,42 @@ Entity:Subject                         12       12        0        0     0  id  
 
 This is a dry run only; the demo was not pushed to a live Aura instance. (The output above came from a temp store seeded with the same graph, since an MCP client held the committed file open.)
 
+## Real metadata (dbt and OpenLineage)
+
+The Synthea lineage is modeled. To show the method on lineage nobody here wrote, the benchmark and the app also run on **real project metadata** (details, commands and licenses: [data/samples/SOURCES.md](data/samples/SOURCES.md)):
+
+- **dbt `jaffle_shop`:** the `manifest.json` that `dbt parse` writes for [dbt-labs/jaffle_shop_duckdb](https://github.com/dbt-labs/jaffle_shop_duckdb) at a pinned commit, plus the `catalog.json` from `dbt docs generate` (the project's `schema.yml` declares only some columns). Seeds, models and `depends_on` become records, derived copies and `DERIVED_INTO` / `STORED_IN` edges ([`lib/dbt.js`](lib/dbt.js)); personal-data columns are flagged by tag, by "PII" in the description, or by name from one rule list ([`lib/personal-data.js`](lib/personal-data.js)). In the app pick **Dataset: jaffle_shop (real dbt lineage)**.
+- **OpenLineage:** the seed RunEvents of [MarquezProject/marquez](https://github.com/MarquezProject/marquez) (a food-delivery example, 13 runs), mapped by [`lib/openlineage.js`](lib/openlineage.js). Real emitters send START and COMPLETE separately with the datasets on START, so the importer now merges events per run. Benchmark only; the app does not load it.
+
+<!-- real:start -->
+| | jaffle_shop (dbt manifest) | Marquez food_delivery (OpenLineage events) |
+| --- | ---: | ---: |
+| Source | [dbt-labs/jaffle_shop_duckdb](https://github.com/dbt-labs/jaffle_shop_duckdb/tree/20cc904370818ceab08cf19f8fd196e9e81def88) @ `20cc904`, Apache-2.0 | [MarquezProject/marquez](https://github.com/MarquezProject/marquez/tree/180f37b22387146187af1ef0279e3ee1d1ccd789) @ `180f37b`, Apache-2.0 |
+| Models / datasets built by a job | 5 (2 tables, 3 views) | 5 |
+| Source tables (seeds, or datasets no job feeds) | 3 | 8 |
+| Lineage edges imported | 8 lineage + 8 `STORED_IN` | 13 lineage + 13 `STORED_IN` |
+| Exposures / jobs that only read | 0 | 1 |
+| Personal-data columns detected (name, tag or "PII" in the description) | 6 direct + 5 linkable | 16 direct + 4 linkable |
+| Downstream models reached from one customer's source rows | 5 (2 tables, 3 views) for Michael P. | 4 (4 tables, 0 views) for the synthetic customer |
+| Exposures / jobs reached | 0 | 1 |
+| Reached models that carry a personal-data column | 4 of 5 | 3 of 4 |
+| A source-only delete misses (that customer) | 5 of 5 | 4 of 4 |
+| All 100 customers: copies left after a source-only delete | 386 of 386 | 4 of 4 (1 customer) |
+| After the graph plan: copies left, erasable paths | 0, 0 | 0, 0 |
+
+The edges are the projects' own metadata: dbt's `depends_on` and Marquez's RunEvent inputs and outputs, read by `lib/dbt.js` and `lib/openlineage.js`.
+What we add: which customer's rows sit in which source table (jaffle_shop: the seed CSVs' own `user_id` and `order_id` keys; Marquez: one synthetic customer in `public.customers`)
+and the assumption that every model reading that source holds the customer's rows. Graphs (714 nodes / 1409 relationships for jaffle_shop, 8 / 12 for Marquez)
+are built in memory by `cypher/real_lineage_trace.cypher` and the existing plan queries; no store file is written.
+<!-- real:end -->
+
+```bash
+npm run fetch-real-lineage            # seed CSVs + Marquez events at the pinned commits (data/samples/real-sources.json)
+node scripts/fetch-real-lineage.mjs --parse   # also re-runs dbt (needs dbt-duckdb) to regenerate manifest.json and catalog.json
+```
+
+The generated files are committed, so the app, `npm run benchmark` and CI need neither the network nor dbt.
+
 ## Results
 
 From [docs/results.md](docs/results.md) (`npm run benchmark`, 12 Synthea subjects, simulations on throwaway copies). The block below is written by the benchmark:
@@ -341,7 +381,7 @@ From [docs/results.md](docs/results.md) (`npm run benchmark`, 12 Synthea subject
 
 Unmodeled copies (5 planted, no lineage edge): record-only 0/5, lineage trace 0/5, similarity search (`suspected_copies`) 5/5, 0 false positives across all 12 subjects.
 
-Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 8.6 ms, `deletion_order` 3.9 ms, `suspected_copies` 4.3 ms, `verify` 1.2 ms, `search` 0.5 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
+Query medians for Rodney Hessel on the 225-node / 523-relationship store (embedded Relate in Node, one laptop, median of 30 warm runs): `trace` 3.1 ms, `deletion_order` 1.0 ms, `suspected_copies` 1.2 ms, `verify` 0.3 ms, `search` 0.1 ms. Scaling to more subjects is measured in [docs/results.md](https://github.com/mahanteshimath/forget-me-for-real/blob/main/docs/results.md#scaling-same-model-more-synthea-subjects); these are not claims beyond the sizes measured.
 <!-- benchmark:end -->
 
 After the simulated plan, each patient keeps 6 paths under restriction: 5 retained records held in 6 record-store copies (claims sit in both the billing system and the payer). The app spells this out next to the simulation result.
@@ -349,18 +389,19 @@ After the simulated plan, each patient keeps 6 paths under restriction: 5 retain
 ## Where the data lives
 
 - **Real (synthetic) rows:** 12 patients from the public [Synthea](https://synthea.mitre.org/) sample by MITRE: names, ages, towns, encounters, conditions, medications, claims, observations, imaging studies, payers. No real patient data.
-- **Modeled:** everything derived from those rows (visit notes, embeddings, the shared chunk, training rows, CRM profiles, mart rows), the 10 internal stores, the 6 consumers and their read edges, and the 2 retention rules. The billing rule is an illustrative policy. The Massachusetts rule follows M.G.L. c.111 §70, simplified to "20 years after last activity". Not legal advice.
-- **Files:** `data/forget-me-demo.rl` is the store. `data/raw/` (gitignored) holds the optional Synthea download. `dist/api/graph.json` is the build-time snapshot that the browser loads into Relate WASM.
+- **Real lineage (dbt, OpenLineage):** the `jaffle_shop` manifest and catalog and Marquez's RunEvents are real project metadata, pinned to a commit ([sources, licenses, commands](data/samples/SOURCES.md)). The `jaffle_shop` customers are the sample's synthetic seed rows.
+- **Modeled:** everything derived from those rows (visit notes, embeddings, the shared chunk, training rows, CRM profiles, mart rows), the 10 internal stores, the 6 consumers and their read edges, and the 2 retention rules. For the real-lineage datasets the table-level edges are real; modeled is which customer's rows sit in which source and that every reading model holds them (see [Real metadata](#real-metadata-dbt-and-openlineage)). The billing rule is an illustrative policy. The Massachusetts rule follows M.G.L. c.111 §70, simplified to "20 years after last activity". Not legal advice.
+- **Files:** `data/forget-me-demo.rl` is the store. `data/raw/` (gitignored) holds the optional Synthea download. `data/samples/` holds the committed real-lineage inputs and their [SOURCES.md](data/samples/SOURCES.md). `dist/api/graph.json` and `graph-jaffle.json` are the build-time snapshots that the browser loads into Relate WASM (the jaffle_shop one is built in memory from the committed manifest; there is no second store file).
 - **Network:** the app makes no calls besides loading its own files. Nothing leaves the browser; Simulate changes only the in-tab copy and rolls back.
 
 ## Limitations
 
-A lineage graph only knows what was modeled. `suspected_copies` can flag unmodeled copies by content, but only in stores loaded into the graph, with a **toy embedding** (character trigrams: spelling, not meaning) and a **hand-set threshold** tuned on **5 planted, synthetic orphans**, so 5/5 shows the query works on this model, not real-world recall. It cannot see third-party backups or logs, or decide whether trained model weights need remediation (training rows are marked *review*). Scaling was measured only at 12, 50 and 100 subjects (100 is the most the public Synthea sample yields after the demo's filter). The OpenLineage importer maps stores by namespace host and ids by name segment; a real catalog needs a mapping table. The agent guard is advisory: it only helps if the agent calls it. "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
+A lineage graph only knows what was modeled. `suspected_copies` can flag unmodeled copies by content, but only in stores loaded into the graph, with a **toy embedding** (character trigrams: spelling, not meaning) and a **hand-set threshold** tuned on **5 planted, synthetic orphans**, so 5/5 shows the query works on this model, not real-world recall. It cannot see third-party backups or logs, or decide whether trained model weights need remediation (training rows are marked *review*). Scaling was measured only at 12, 50 and 100 subjects (100 is the most the public Synthea sample yields after the demo's filter). The OpenLineage importer maps stores by namespace host and ids by name segment; a real catalog needs a mapping table. The real-metadata datasets prove the lineage edges are real, not that the per-customer expansion is: the manifest and RunEvents say which tables feed which, not which rows (a filter or join may keep a customer out of a model), so a model downstream of a customer's source is assumed to hold their rows. Personal-data columns are found by name, tag or "PII" in the description, so a business `address` is flagged too. `jaffle_shop` declares no exposures, so no consuming service appears there; there is no retention rule, shared chunk or planted copy in either real dataset. The agent guard is advisory: it only helps if the agent calls it. "0 erasable paths" means the modeled plan is complete, not that data is gone. Statuses in the plan (proposed → acknowledged → verified) are a simulated workflow; production would need per-system deletion APIs and signed acknowledgements.
 
 ## Disclosure
 
 - **Relate features used:** embedded Node API, WASM in the browser (transactions with rollback, PROFILE plans), the CLI, MCP server, single-file `.rl` store, uniqueness constraint, property indexes, full-text index with `SEARCH`, vector index with `SEARCH … VECTOR INDEX`, quantified path patterns, `EXISTS`/`COUNT` subqueries, `relate push --dry-run`, `relate extension init/check/install` and `relate run` (OpenLineage importer).
-- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/sdk`) and [zod](https://zod.dev) for the agent guard, the [OpenLineage](https://openlineage.io) RunEvent format (spec only, no library) for the sample events, the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
+- **Third-party:** [React](https://react.dev) and [React Flow](https://reactflow.dev) (`@xyflow/react`), [dagre](https://github.com/dagrejs/dagre) for layout, [Vite](https://vite.dev), [fflate](https://github.com/101arrowz/fflate) to unzip the Synthea CSVs, the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/sdk`) and [zod](https://zod.dev) for the agent guard, the [OpenLineage](https://openlineage.io) RunEvent format (spec only, no library) for the sample events, [dbt-labs/jaffle_shop_duckdb](https://github.com/dbt-labs/jaffle_shop_duckdb) (Apache-2.0) and [MarquezProject/marquez](https://github.com/MarquezProject/marquez) (Apache-2.0) as real metadata inputs (committed copies, see [SOURCES.md](data/samples/SOURCES.md); dbt-core and dbt-duckdb were used once to generate the manifest and are not dependencies), the [Synthea](https://synthea.mitre.org/) synthetic sample data (MITRE), ffmpeg for the GIF, Playwright for screenshots.
 - **AI tools:** code and docs were written with help from an AI coding assistant (GitHub Copilot). The toy embedding is local code, not an AI model; the app calls no AI service.
 ## License
 

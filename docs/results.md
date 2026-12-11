@@ -39,6 +39,28 @@ matches that name the last name plus one more identifier and that no lineage pat
 The benchmark fails if recall drops below 5/5 or false positives exceed 1. The orphans are planted, so this
 shows the query works on this model; real recall depends on how stray copies are worded.
 
+## Real metadata (real lineage edges, not hand-modeled)
+
+| | jaffle_shop (dbt manifest) | Marquez food_delivery (OpenLineage events) |
+| --- | ---: | ---: |
+| Source | [dbt-labs/jaffle_shop_duckdb](https://github.com/dbt-labs/jaffle_shop_duckdb/tree/20cc904370818ceab08cf19f8fd196e9e81def88) @ `20cc904`, Apache-2.0 | [MarquezProject/marquez](https://github.com/MarquezProject/marquez/tree/180f37b22387146187af1ef0279e3ee1d1ccd789) @ `180f37b`, Apache-2.0 |
+| Models / datasets built by a job | 5 (2 tables, 3 views) | 5 |
+| Source tables (seeds, or datasets no job feeds) | 3 | 8 |
+| Lineage edges imported | 8 lineage + 8 `STORED_IN` | 13 lineage + 13 `STORED_IN` |
+| Exposures / jobs that only read | 0 | 1 |
+| Personal-data columns detected (name, tag or "PII" in the description) | 6 direct + 5 linkable | 16 direct + 4 linkable |
+| Downstream models reached from one customer's source rows | 5 (2 tables, 3 views) for Michael P. | 4 (4 tables, 0 views) for the synthetic customer |
+| Exposures / jobs reached | 0 | 1 |
+| Reached models that carry a personal-data column | 4 of 5 | 3 of 4 |
+| A source-only delete misses (that customer) | 5 of 5 | 4 of 4 |
+| All 100 customers: copies left after a source-only delete | 386 of 386 | 4 of 4 (1 customer) |
+| After the graph plan: copies left, erasable paths | 0, 0 | 0, 0 |
+
+The edges are the projects' own metadata: dbt's `depends_on` and Marquez's RunEvent inputs and outputs, read by `lib/dbt.js` and `lib/openlineage.js`.
+What we add: which customer's rows sit in which source table (jaffle_shop: the seed CSVs' own `user_id` and `order_id` keys; Marquez: one synthetic customer in `public.customers`)
+and the assumption that every model reading that source holds the customer's rows. Graphs (714 nodes / 1409 relationships for jaffle_shop, 8 / 12 for Marquez)
+are built in memory by `cypher/real_lineage_trace.cypher` and the existing plan queries; no store file is written.
+
 ## Per subject
 
 | Subject | Records | Derived copies | Systems | Record-only finds | Copies orphaned by record-only | Graph finds | Shared | Retention | Blind spots | After plan: erasable / restricted paths |
@@ -60,17 +82,17 @@ shows the query works on this model; real recall depends on how stray copies are
 
 | Query (cypher/*.cypher) | Rows | Median ms |
 | --- | ---: | ---: |
-| trace | 53 | 8.63 |
-| blast_radius | 2 | 0.29 |
-| shared_chunks | 1 | 0.80 |
-| retention_blocks | 5 | 0.51 |
-| deletion_order | 33 | 3.89 |
-| blind_spots | 3 | 0.74 |
-| holders | 12 | 1.67 |
-| search | 4 | 0.48 |
-| verify | 1 | 1.22 |
-| suspected_copies | 5 | 4.28 |
-| subjects | 12 | 0.30 |
+| trace | 53 | 3.13 |
+| blast_radius | 2 | 0.04 |
+| shared_chunks | 1 | 0.18 |
+| retention_blocks | 5 | 0.09 |
+| deletion_order | 33 | 1.00 |
+| blind_spots | 3 | 0.26 |
+| holders | 12 | 0.45 |
+| search | 4 | 0.10 |
+| verify | 1 | 0.31 |
+| suspected_copies | 5 | 1.16 |
+| subjects | 12 | 0.10 |
 
 Timings are for a 225-node / 523-relationship store on one laptop. They show the queries are interactive at this size;
 they are not a scaling claim. The browser runs the same files in Relate WASM and shows its own timings live.
@@ -85,9 +107,9 @@ The planted orphans always belong to that graph's featured subject.
 
 | Subjects | Nodes | Relationships | Record-only finds | Graph finds | Planted orphans found | False positives | trace ms | deletion_order ms | suspected_copies ms | verify ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 9.53 | 5.08 | 4.54 | 1.89 |
-| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 11.55 | 4.67 | 8.21 | 2.34 |
-| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 8.72 | 4.40 | 6.37 | 1.88 |
+| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 2.36 | 1.86 | 1.30 | 0.59 |
+| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 2.43 | 1.79 | 2.10 | 0.62 |
+| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 2.68 | 1.81 | 2.52 | 0.77 |
 
 These are the only sizes measured. They show per-request queries stay interactive as the graph grows 7x; they say nothing about
 millions of subjects or about stores other than Relate's single-file mode.

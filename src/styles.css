@@ -235,6 +235,12 @@ a { color: inherit; }
 .toggle { display: inline-flex; padding: 3px; border: 1px solid var(--line-2); border-radius: 9px; background: #fff; }
 .toggle button { padding: 6px 11px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 0.76rem; font-weight: 500; }
 .toggle button.is-on { background: var(--ink); color: #fbf6ec; }
+.dataset-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 16px; color: var(--ink-2); font-size: 0.8rem; font-weight: 500; }
+.real-meta { margin: 0 0 18px; padding: 16px 20px; border: 1px solid var(--line); border-left: 3px solid var(--k-record); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); font-size: 0.84rem; line-height: 1.55; color: var(--ink-2); }
+.real-meta h2 { margin: 0 0 6px; font-family: var(--serif); font-size: 1.05rem; font-weight: 600; color: var(--ink); }
+.real-meta p { margin: 0 0 8px; }
+.real-meta .meta-stats { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0 0 8px; padding: 0; list-style: none; }
+.real-meta .muted { margin: 0; font-size: 0.76rem; }
 .graph-panel .graph-hint { display: block; margin: -8px 0 12px; font-style: normal; font-family: var(--sans); }
 .kind-shared { --k: #c0392b; background: repeating-linear-gradient(45deg, #c0392b 0 3px, #f3c6bf 3px 6px); }
 .react-flow__node.is-shared { --k: #c0392b; border: 1.5px dashed #c0392b; background: #fdf1ee; }

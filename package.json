@@ -8,6 +8,7 @@
   },
   "scripts": {
     "fetch-data": "node scripts/fetch-data.mjs",
+    "fetch-real-lineage": "node scripts/fetch-real-lineage.mjs",
     "benchmark": "node scripts/benchmark-lineage.mjs",
     "build-demo": "node scripts/build-lineage-demo.mjs",
     "mcp:guard": "node mcp/guard.mjs",

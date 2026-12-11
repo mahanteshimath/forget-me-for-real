@@ -6,6 +6,8 @@ import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "@relate/relate";
 import { foldPaths, seed } from "../lib/shared.js";
+import { jaffleGraph } from "../lib/dbt.js";
+import { marquezGraph } from "../lib/openlineage.js";
 import { SYNTHEA_ZIP, connectLineage, exportGraph, getLineage, getSubjects, run, syntheaLineage } from "../lib/lineage.js";
 
 const COPY_KINDS = new Set(["derived", "embedding"]);
@@ -94,6 +96,57 @@ const sum = (key) => rows.reduce((t, r) => t + r[key], 0);
 const totalObjects = sum("records") + sum("copies");
 const pct = (a, b) => `${Math.round((100 * a) / b)}%`;
 
+// Real metadata: lineage edges that come from a dbt manifest and from Marquez's OpenLineage events, not from our model.
+// Everything runs on in-memory stores. Per-customer objects are disjoint, so one store can take every customer's erasure.
+function realMetadata(graph) {
+  const seeded = () => {
+    const c = Database.open(":memory:").connect();
+    seed((q, p) => c.query(q, p), graph);
+    return c;
+  };
+  const read = seeded();
+  const subs = graph.entities.filter((e) => e.kind === "subject");
+  const featuredSubject = subs.find((e) => e.featured);
+  const kinds = (id) => run(read, "real_lineage_trace", { subject: id }).rows;
+  const totals = { records: 0, copies: 0, consumers: 0 };
+  for (const s of subs) {
+    const nodes = getLineage(read, s.id).nodes;
+    totals.records += nodes.filter((n) => n.kind === "record").length;
+    totals.copies += nodes.filter((n) => n.kind === "derived").length;
+    totals.consumers += nodes.filter((n) => n.kind === "consumer").length;
+  }
+  const reached = kinds(featuredSubject.id);
+  // Independent check: walk the table-level edges in JS and compare with what the Cypher found.
+  const recordIds = new Set(graph.relations.filter(([a, , t]) => a === featuredSubject.id && t === "HAS_RECORD").map(([, b]) => b));
+  const homes = new Set(graph.entities.filter((e) => recordIds.has(e.id)).map((e) => e.dbtNode));
+  const walk = new Set(homes);
+  for (const id of walk) for (const [from, to] of graph.lineage.edges) if (from === id && !homes.has(to)) walk.add(to);
+  const exposuresReached = graph.lineage.exposures.filter((x) => x.dependsOn.some((d) => walk.has(d) && !homes.has(d))).length;
+  assert.equal(reached.filter((r) => r.kind === "derived").length, walk.size - homes.size, "Cypher and the JS walk should reach the same models");
+  assert.equal(reached.filter((r) => r.kind === "consumer").length, exposuresReached, "Cypher and the JS walk should reach the same exposures");
+
+  // Source-only delete vs the graph plan, for every customer, on two scratch stores.
+  const copyIds = graph.entities.filter((e) => e.kind === "derived").map((e) => e.id);
+  const naive = seeded();
+  naive.query("MATCH (:Subject)-[:HAS_RECORD]->(r) DETACH DELETE r");
+  const naiveLeft = stillThere(naive, copyIds);
+  assert.equal(naiveLeft, totals.copies, "a source-only delete should leave every derived copy in place");
+  const plan = seeded();
+  for (const s of subs) run(plan, "simulate_erasure", { subject: s.id });
+  const erasable = subs.reduce((t, s) => t + run(plan, "verify", { subject: s.id }).rows[0].erasablePaths, 0);
+  assert.equal(erasable, 0, "no erasable path should remain after the simulated erasure");
+  assert.equal(stillThere(plan, copyIds), 0, "the graph plan should remove every per-customer copy");
+  const models = reached.filter((r) => r.kind === "derived");
+  return {
+    meta: graph.meta, customers: subs.length, featured: featuredSubject.title, ...totals,
+    reachedModels: models.length, reachedTables: models.filter((m) => m.materialized !== "view").length, reachedViews: models.filter((m) => m.materialized === "view").length,
+    reachedExposures: reached.filter((r) => r.kind === "consumer").length,
+    reachedPersonal: models.filter((m) => m.personalColumns.length).length,
+    naiveLeft, erasable, nodes: graph.entities.length, relationships: graph.relations.length,
+  };
+}
+const real = { jaffle: realMetadata(jaffleGraph()), marquez: realMetadata(marquezGraph()) };
+
 // Scaling: rebuild the graph from the Synthea sample at bigger sizes, each on its own temp store.
 // Needs the raw sample (`npm run fetch-data`); without it the previous Scaling section is kept as is.
 const SCALE_QUERIES = ["trace", "deletion_order", "suspected_copies", "verify"];
@@ -147,6 +200,30 @@ These are the only sizes measured. They show per-request queries stay interactiv
 millions of subjects or about stores other than Relate's single-file mode.
 `;
 }
+const J = real.jaffle, M = real.marquez;
+const repoLink = (r) => `[${r.meta.source.repo}](https://github.com/${r.meta.source.repo}/tree/${r.meta.source.commit}) @ \`${r.meta.source.commit.slice(0, 7)}\`, ${r.meta.source.license}`;
+const edgeText = (r) => `${r.meta.lineageEdges} lineage + ${r.meta.placementEdges} \`STORED_IN\``;
+const colText = (r) => `${r.meta.directColumns} direct + ${r.meta.linkableColumns} linkable`;
+const reachedText = (r) => `${r.reachedModels} (${r.reachedTables} tables, ${r.reachedViews} views) for ${r.featured}`;
+const realTable = `| | jaffle_shop (dbt manifest) | Marquez food_delivery (OpenLineage events) |
+| --- | ---: | ---: |
+| Source | ${repoLink(J)} | ${repoLink(M)} |
+| Models / datasets built by a job | ${J.meta.models} (${J.meta.tables} tables, ${J.meta.views} views) | ${M.meta.models} |
+| Source tables (seeds, or datasets no job feeds) | ${J.meta.sourceTables} | ${M.meta.sourceTables} |
+| Lineage edges imported | ${edgeText(J)} | ${edgeText(M)} |
+| Exposures / jobs that only read | ${J.meta.exposures} | ${M.meta.exposures} |
+| Personal-data columns detected (name, tag or "PII" in the description) | ${colText(J)} | ${colText(M)} |
+| Downstream models reached from one customer's source rows | ${reachedText(J)} | ${reachedText(M)} |
+| Exposures / jobs reached | ${J.reachedExposures} | ${M.reachedExposures} |
+| Reached models that carry a personal-data column | ${J.reachedPersonal} of ${J.reachedModels} | ${M.reachedPersonal} of ${M.reachedModels} |
+| A source-only delete misses (that customer) | ${J.reachedModels} of ${J.reachedModels} | ${M.reachedModels} of ${M.reachedModels} |
+| All ${J.customers} customers: copies left after a source-only delete | ${J.naiveLeft} of ${J.copies} | ${M.naiveLeft} of ${M.copies} (${M.customers} customer) |
+| After the graph plan: copies left, erasable paths | 0, ${J.erasable} | 0, ${M.erasable} |
+`;
+const realNote = `The edges are the projects' own metadata: dbt's \`depends_on\` and Marquez's RunEvent inputs and outputs, read by \`lib/dbt.js\` and \`lib/openlineage.js\`.
+What we add: which customer's rows sit in which source table (jaffle_shop: the seed CSVs' own \`user_id\` and \`order_id\` keys; Marquez: one synthetic customer in \`public.customers\`)
+and the assumption that every model reading that source holds the customer's rows. Graphs (${J.nodes} nodes / ${J.relationships} relationships for jaffle_shop, ${M.nodes} / ${M.relationships} for Marquez)
+are built in memory by \`cypher/real_lineage_trace.cypher\` and the existing plan queries; no store file is written.`;
 const md = `# Results: record-only deletion vs graph trace
 
 Generated by \`npm run benchmark\` (scripts/benchmark-lineage.mjs) from the committed store \`data/forget-me-demo.rl\`
@@ -188,6 +265,11 @@ matches that name the last name plus one more identifier and that no lineage pat
 The benchmark fails if recall drops below ${plantedIds.length}/${plantedIds.length} or false positives exceed 1. The orphans are planted, so this
 shows the query works on this model; real recall depends on how stray copies are worded.
 
+## Real metadata (real lineage edges, not hand-modeled)
+
+${realTable}
+${realNote}
+
 ## Per subject
 
 | Subject | Records | Derived copies | Systems | Record-only finds | Copies orphaned by record-only | Graph finds | Shared | Retention | Blind spots | After plan: erasable / restricted paths |
@@ -221,8 +303,11 @@ Query medians for ${featured.title} on the ${graph.nodes}-node / ${graph.relatio
 `;
 for (const file of ["README.md", "docs/devpost.md"]) {
   const text = readFileSync(file, "utf8");
-  const next = text.replace(/(<!-- benchmark:start -->)[\s\S]*?(<!-- benchmark:end -->)/, `$1\n${summary}$2`);
+  const inject = (s, name, body) => s.replace(new RegExp(`(<!-- ${name}:start -->)[\\s\\S]*?(<!-- ${name}:end -->)`), `$1\n${body}$2`);
+  let next = inject(text, "benchmark", summary);
   if (next === text && !text.includes(summary)) throw new Error(`${file}: missing <!-- benchmark:start/end --> markers`);
+  next = inject(next, "real", `${realTable}\n${realNote}\n`);
+  if (!next.includes(realTable)) throw new Error(`${file}: missing <!-- real:start/end --> markers`);
   writeFileSync(file, next);
 }
 console.log(md.split("## Per subject")[0]);

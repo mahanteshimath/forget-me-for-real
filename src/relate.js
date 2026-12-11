@@ -13,10 +13,12 @@ function exec(db, query, params) {
   return envelope;
 }
 
-export async function openRelate() {
+const SNAPSHOT_URLS = { synthea: "/api/graph.json", jaffle: "/api/graph-jaffle.json" };
+
+export async function openRelate(dataset = "synthea") {
   const started = performance.now();
   const [graph] = await Promise.all([
-    fetch("/api/graph.json").then((r) => {
+    fetch(SNAPSHOT_URLS[dataset]).then((r) => {
       if (!r.ok) throw new Error(`Could not load the graph snapshot (HTTP ${r.status}).`);
       return r.json();
     }),
@@ -37,8 +39,10 @@ export async function openRelate() {
 
   return {
     store: graph.store,
+    meta: graph.meta,
     counts,
     bootMs: Math.round(performance.now() - started),
+    close: () => { if (inTx) db.rollback(); db.free(); },
     run,
     trace: (subject) => {
       const { rows, ms } = run("trace", { subject });
