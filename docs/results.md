@@ -62,6 +62,22 @@ What we add: which customer's rows sit in which source table (jaffle_shop: the s
 and the assumption that every model reading that source holds the customer's rows. Graphs (714 nodes / 1409 relationships for jaffle_shop, 8 / 12 for Marquez)
 are built in memory by `cypher/real_lineage_trace.cypher` and the existing plan queries; no store file is written.
 
+## Independent check (no graph, no Cypher)
+
+`scripts/independent-check.mjs` derives each subject's expected objects from the raw inputs alone (the Synthea CSV zip, the dbt
+manifest and seeds, the Marquez events) with plain JS: the hospital's documented copy rules, and a BFS over dbt `depends_on` and
+OpenLineage run inputs/outputs. It imports no Relate, no `lib/` builder and no Cypher. It then compares those ID sets to what
+`cypher/trace.cypher` returns for every subject on an in-memory store, and exits non-zero on any difference (run by `npm test` and CI).
+
+| Dataset | Subjects | Objects expected | Found by the graph | Match | Records and copies | Mismatches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Synthetic hospital (Synthea) | 12 | 386 | 386 | 386 | 182 / 182 | 0 |
+| Real dbt lineage (jaffle_shop) | 100 | 710 | 710 | 710 | 610 / 610 | 0 |
+| Real OpenLineage (Marquez) | 1 | 7 | 7 | 7 | 5 / 5 | 0 |
+
+Objects = records, copies, stores and consumers the trace reaches. Both sides follow the same documented rules, so this catches
+graph build and query bugs, not rules that are wrong in the first place, and not copies nobody modeled.
+
 ## Per subject
 
 | Subject | Records | Derived copies | Systems | Record-only finds | Copies orphaned by record-only | Graph finds | Shared | Retention | Blind spots | After plan: erasable / restricted paths |
@@ -83,17 +99,17 @@ are built in memory by `cypher/real_lineage_trace.cypher` and the existing plan 
 
 | Query (cypher/*.cypher) | Rows | Median ms |
 | --- | ---: | ---: |
-| trace | 53 | 3.28 |
-| blast_radius | 2 | 0.12 |
-| shared_chunks | 1 | 0.36 |
-| retention_blocks | 5 | 0.15 |
-| deletion_order | 33 | 1.07 |
-| blind_spots | 3 | 0.14 |
-| holders | 12 | 0.44 |
-| search | 4 | 0.10 |
-| verify | 1 | 0.33 |
-| suspected_copies | 5 | 1.11 |
-| subjects | 12 | 0.06 |
+| trace | 53 | 4.42 |
+| blast_radius | 2 | 0.18 |
+| shared_chunks | 1 | 0.49 |
+| retention_blocks | 5 | 0.32 |
+| deletion_order | 33 | 2.05 |
+| blind_spots | 3 | 0.35 |
+| holders | 12 | 0.71 |
+| search | 4 | 0.23 |
+| verify | 1 | 0.48 |
+| suspected_copies | 5 | 2.10 |
+| subjects | 12 | 0.09 |
 
 Timings are for a 225-node / 523-relationship store on one laptop. They show the queries are interactive at this size;
 they are not a scaling claim. The browser runs the same files in Relate WASM and shows its own timings live.
@@ -109,10 +125,10 @@ The planted orphans always belong to that graph's featured subject, so "false po
 
 | Subjects | Nodes | Relationships | Record-only finds | Graph finds | Planted orphans found | False positives | trace ms | deletion_order ms | suspected_copies ms | verify ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 3.32 | 2.06 | 1.65 | 0.81 |
-| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 2.46 | 1.71 | 2.28 | 0.66 |
-| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 3.67 | 2.22 | 3.14 | 0.99 |
-| 949 | 14138 | 37920 | 4651 / 14446 (32%) | 14446 / 14446 | 5 / 5 | 17 | 3.29 | 2.23 | 3.58 | 0.93 |
+| 12 | 225 | 523 | 72 / 182 (40%) | 182 / 182 | 5 / 5 | 0 | 4.18 | 2.42 | 2.35 | 1.11 |
+| 50 | 832 | 2118 | 291 / 761 (38%) | 761 / 761 | 5 / 5 | 0 | 4.26 | 2.39 | 3.53 | 1.12 |
+| 100 | 1613 | 4203 | 564 / 1530 (37%) | 1530 / 1530 | 5 / 5 | 0 | 3.92 | 2.53 | 3.27 | 1.03 |
+| 949 | 14138 | 37920 | 4651 / 14446 (32%) | 14446 / 14446 | 5 / 5 | 17 | 6.08 | 2.95 | 5.34 | 1.29 |
 
 These are the only sizes measured. They show per-request queries stay interactive as the graph grows 63x; they say nothing about
 millions of subjects or about stores other than Relate's single-file mode.
@@ -135,12 +151,12 @@ names, towns, birth dates and conditions, so name collisions are not hand-picked
 | Pairs of subjects with the same first and last name | 0 |
 | False positives by cause | same last name + a shared condition: 245; same last name + same town: 52 |
 | Own orphans not returned, by template | chat-transcript: 108; crm-note: 14; support-ticket: 43; notebook-csv: 8 |
-| `suspected_copies` per subject | median 3.4 ms, max 115 ms |
+| `suspected_copies` per subject | median 14.4 ms, max 859 ms |
 
 The gate (last name plus one other identifier) lets a shared surname through when the two people also share a town, a birth date or a condition from their top three; the split is in the table.
 They are suspicions to investigate, never proof. An untested way to tighten it: also require the first name or the birth date. The committed 12-subject store and its thresholds were not changed.
 Not a claim about other populations or real stray-copy wording.
-<!-- stats:{"subjects":949,"planted":4745,"tp":4572,"fp":297,"withFp":124,"cause":{"same last name + same town":52,"same last name + a shared condition":245},"missedBy":{"chat-transcript":108,"crm-note":14,"support-ticket":43,"notebook-csv":8},"sharingLast":772,"sharingLastWithFp":123,"fullNameCollisions":0,"medianMs":3.4,"maxMs":115,"nodes":18878,"patients":1129} -->
+<!-- stats:{"subjects":949,"planted":4745,"tp":4572,"fp":297,"withFp":124,"cause":{"same last name + same town":52,"same last name + a shared condition":245},"missedBy":{"chat-transcript":108,"crm-note":14,"support-ticket":43,"notebook-csv":8},"sharingLast":772,"sharingLastWithFp":123,"fullNameCollisions":0,"medianMs":14.4,"maxMs":859,"nodes":18878,"patients":1129} -->
 
 ## Limits
 

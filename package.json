@@ -14,7 +14,7 @@
     "mcp:guard": "node mcp/guard.mjs",
     "import-openlineage": "node scripts/import-openlineage.mjs",
     "extension:install": "node scripts/install-extension.mjs",
-    "test": "node --test",
+    "test": "node --test && node scripts/independent-check.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"

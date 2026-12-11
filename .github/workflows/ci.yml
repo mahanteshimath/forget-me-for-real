@@ -25,5 +25,6 @@ jobs:
       - run: npm run build-demo
       # Exits non-zero if suspected-copy recall < 5/5 or false positives > 1.
       - run: npm run benchmark
+      # npm test also runs scripts/independent-check.mjs: copies re-derived from raw inputs without Relate must equal the Cypher trace.
       - run: npm test
       - run: npm run build
