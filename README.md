@@ -4,9 +4,20 @@
 
 **One erasure request, every copy: a graph trace of a patient's data through notes, embeddings, training sets and CRMs, with a safe deletion plan, running live in Relate in your browser.**
 
-![Pick a patient, compare record-only deletion with the graph trace, check blast radius and findings, then verify](docs/demo.gif)
+<table>
+  <tr>
+    <td width="50%"><a href="https://youtu.be/ohNtJsmpNi8"><img src="https://img.youtube.com/vi/ohNtJsmpNi8/maxresdefault.jpg" alt="Watch the 2:16 demo video on YouTube"></a></td>
+    <td width="50%"><img src="docs/demo.gif" alt="Pick a patient, compare record-only deletion with the graph trace, check blast radius and findings, then verify"></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://youtu.be/ohNtJsmpNi8"><b>▶ Watch the demo video (2:16)</b></a></td>
+    <td align="center">The app, running Relate in the browser</td>
+  </tr>
+</table>
 
-Live demo: https://main.d1aovixihymb86.amplifyapp.com/ · Video (2 min): https://youtu.be/VBrTxx3J8bY · Results: [docs/results.md](docs/results.md) · Built for the Relate by Neo4j Hackathon (not affiliated with or endorsed by Neo4j).
+**[Live demo](https://main.d1aovixihymb86.amplifyapp.com/)** · **[Video](https://youtu.be/ohNtJsmpNi8)** · [Results](docs/results.md) · [Architecture](#architecture) · Built for the Relate by Neo4j Hackathon (not affiliated with or endorsed by Neo4j).
+
+**Contents:** [Try it in 60 seconds](#for-judges-try-it-in-60-seconds) · [Use case](#use-case) · [Architecture](#architecture) · [How it uses Relate](#how-it-uses-relate) · [Setup and run](#setup-and-run) · [Results](#results) · [Where the data lives](#where-the-data-lives) · [Limitations](#limitations) · [Disclosure](#disclosure)
 
 ## For judges: try it in 60 seconds
 
@@ -30,6 +41,30 @@ Forget Me For Real models that lineage as a graph and answers the officer's ques
 - **Did it work?** Simulate the plan inside a Relate transaction and re-trace: **0 erasable paths left, 6 restricted** (the 5 retained records are held in 6 stores, because claims sit both in the billing system and with the payer). Then roll it back.
 
 Healthcare is the example domain because the copies are realistic and the stakes are clear. It is not a HIPAA tool: US health privacy law gives patients rights to access and amend their records, not a general right to erasure. Who benefits: privacy and DPO teams, the platform owners who get the tickets, and auditors who want the *why* behind each action.
+
+## Architecture
+
+[![Architecture: an offline Synthea build writes one committed Relate file; the browser, CLI, MCP agents, benchmark and CI all query it with the same Cypher; write paths run only on disposable copies; the plan runs in four phases](docs/architecture.drawio.png)](docs/architecture.drawio.png)
+
+One committed Relate file sits in the middle and every client reads it with the same [`cypher/`](cypher) files. Only `npm run build-demo` writes it; every other write (Simulate, the OpenLineage import, the benchmark's simulations) runs on a disposable copy. Editable source: [`docs/architecture.drawio`](docs/architecture.drawio) (also as [SVG](docs/architecture.svg)).
+
+| # | Component | Where it lives |
+| ---: | --- | --- |
+| 1 | Synthea CSV sample (public, synthetic) | `npm run fetch-data` → [`scripts/fetch-data.mjs`](scripts/fetch-data.mjs), saved to `data/raw/` (gitignored) |
+| 2 | Lineage loader, the store's only writer | `npm run build-demo` → [`scripts/build-lineage-demo.mjs`](scripts/build-lineage-demo.mjs), [`lib/lineage.js`](lib/lineage.js) |
+| 3 | Relate store: 225 nodes, 523 relationships, full-text + vector indexes | [`data/forget-me-demo.rl`](data/forget-me-demo.rl) |
+| 4 | Named queries, one per question | [`cypher/`](cypher) |
+| 5 | Vite plugin: snapshots the store to `/api/graph.json` | [`vite.config.js`](vite.config.js) |
+| 6 | Static hosting, no backend, no API key | AWS Amplify, serving `dist/` |
+| 7 | Browser: Relate WASM + React Flow | [`src/relate.js`](src/relate.js), [`src/App.jsx`](src/App.jsx), [`src/LineageGraph.jsx`](src/LineageGraph.jsx) |
+| 8 | Relate CLI, read-only | `relate query --read-only` ([examples](#query-it-from-the-relate-cli)) |
+| 9 | MCP: raw Cypher server + agent guard | [`.mcp.json`](.mcp.json), [`.vscode/mcp.json`](.vscode/mcp.json), [`mcp/guard.mjs`](mcp/guard.mjs) |
+| 10 | AI agents (Claude Code, Copilot) | [`AGENTS.md`](AGENTS.md) gives them the schema and the named queries |
+| 11 | OpenLineage import, temp copies or your own `.rl` | [`scripts/import-openlineage.mjs`](scripts/import-openlineage.mjs), [`lib/openlineage.js`](lib/openlineage.js), [`extensions/openlineage-to-lineage/`](extensions/openlineage-to-lineage) |
+| 12 | Benchmark: record-only vs graph trace | [`scripts/benchmark-lineage.mjs`](scripts/benchmark-lineage.mjs) → [`docs/results.md`](docs/results.md) |
+| 13 | CI on Ubuntu and Windows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`test/`](test) |
+
+The erasure plan ([`cypher/deletion_order.cypher`](cypher/deletion_order.cypher)) runs in four phases: **A** stop the readers, **B** purge copies deepest-first (shared chunks are redacted and re-embedded), **C** erase the sources or restrict those under retention, **D** verify each store. Every action is *proposed*; nothing in this repo deletes real data.
 
 ## How it uses Relate
 
@@ -87,21 +122,6 @@ scores recall and false positives across every subject (see [docs/results.md](do
 | `import_openlineage` | write OpenLineage RunEvents as lineage (writes; temp copies only) | `UNWIND` + `MERGE … ON CREATE SET`, conditional labels via `FOREACH` |
 
 In the app, open **View the Cypher** to see each file and press **PROFILE** to see Relate's operator tree with rows and timings.
-
-### Architecture
-
-```mermaid
-graph LR
-  Z[Synthea CSV sample] -->|npm run build-demo, optional| L[lib/lineage.js loader]
-  L --> RL[(data/forget-me-demo.rl)]
-  RL -->|vite plugin: /api/graph.json| W[Browser: Relate WASM + React Flow]
-  RL --> CLI[relate query]
-  RL --> MCP[relate serve --mcp stdio]
-  RL --> G[mcp/guard.mjs: agent guard MCP]
-  RL --> B[npm run benchmark]
-  OL[OpenLineage RunEvents] -->|import-openlineage / relate run| T[(temp copy or your own .rl)]
-  Q[cypher/*.cypher incl. suspected_copies: full-text + vector SEARCH] --> W & CLI & MCP & G & B & T
-```
 
 ## Setup and run
 

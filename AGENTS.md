@@ -2,7 +2,7 @@
 
 `data/forget-me-demo.rl` is a Relate single-file store holding the erasure lineage of 12 patients from the public Synthea synthetic sample. Open it **read-only** (`relate serve --mcp stdio --database data/forget-me-demo.rl --read-only`). Only `npm run build-demo` writes it. Never run `cypher/simulate_erasure.cypher` against it: that file is for disposable copies (the browser's in-memory store, the benchmark's temp stores).
 
-Demo video: https://youtu.be/VBrTxx3J8bY
+Demo video: https://youtu.be/ohNtJsmpNi8
 
 ## Graph model
 

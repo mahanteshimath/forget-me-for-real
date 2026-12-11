@@ -14,7 +14,7 @@ Delete my data: Forget Me finds the 110 copies your patient database doesn't kno
 
 - Live demo: https://main.d1aovixihymb86.amplifyapp.com/
 - Repo: https://github.com/mahanteshimath/forget-me-for-real
-- Video: https://youtu.be/VBrTxx3J8bY
+- Video: https://youtu.be/ohNtJsmpNi8
 
 ## Built with (tech tags)
 
@@ -38,9 +38,11 @@ relate, cypher, neo4j, webassembly, graph-database, embedded-database, mcp, mode
 | 12 | `docs/screenshots/11-laptop-1366.png` / `12-mobile.png` | Readable on a laptop and on a phone. |
 | 13 | `docs/screenshots/13-suspected-copies.png` | Suspected copies: objects that mention the patient but no lineage path reaches, found by full-text plus toy vector search. |
 | 14 | `docs/screenshots/14-agent-guard.png` | Agent guard: an MCP tool denies writing a patient's data while their erasure request is pending. |
+| 15 | `docs/architecture.drawio.png` | Architecture: one committed Relate file, queried with the same Cypher by the browser, CLI, MCP agents, benchmark and CI. |
 
 ## New since submission (paste as an update)
 
+- **New demo video and architecture diagram.** A 2:16 walkthrough at https://youtu.be/ohNtJsmpNi8 and a numbered architecture diagram ([`architecture.drawio.png`](architecture.drawio.png), editable [`.drawio`](architecture.drawio)) showing how the build, the single-file store, web delivery, agents and the write paths fit together.
 - **Suspected copies (no lineage).** A new `suspected_copies.cypher` fuses Relate's full-text index with a vector index over a toy local embedding to flag objects that mention a patient but that no lineage path reaches. On 5 planted synthetic orphans the benchmark compares record-only, lineage trace and similarity search (numbers under Results) and fails if recall or false positives regress.
 - **Erasure guard for AI agents.** `npm run mcp:guard` starts a small MCP server with `can_store`, `erasure_plan` and `who_holds`, each backed by a named Cypher file on the read-only store. An agent asking to put a patient's note into the RAG index gets `deny` while that patient's erasure request is pending.
 - **From real metadata.** An OpenLineage importer (script and a Relate extension, `relate run openlineage-to-lineage`) turns RunEvents from Spark, Airflow or dbt into `DERIVED_INTO`/`STORED_IN` edges on a temp copy.
